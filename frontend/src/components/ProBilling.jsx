@@ -81,9 +81,15 @@ function BillingAccount({ user, onLegal, onPaymentSuccess }) {
           }
         },
       });
+      checkout.on("payment.failed", async (resp) => {
+        setMessage(resp?.error?.description || "Payment was not completed.");
+        await refresh();
+        release();
+      });
       checkout.open();
-    } catch {
-      setMessage("Checkout is unavailable. Please try again.");
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      setMessage(typeof detail === "string" ? detail : "Checkout is unavailable. Please try again.");
       release();
     }
   }

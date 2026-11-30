@@ -198,6 +198,12 @@ export default function Home() {
     if (isDevGuest) return;
 
     const unsub = onAuthStateChanged(auth, async (u) => {
+      if (u && !u.emailVerified) {
+        setUser(null);
+        setProfile(null);
+        setAuthLoading(false);
+        return;
+      }
       if (u) {
         setUser(u);
         setAuthLoading(false);
@@ -283,7 +289,6 @@ export default function Home() {
     const { user } = await createUserWithEmailAndPassword(auth, email.trim(), password);
     await sendEmailVerification(user);
     await signOut(auth);
-    window.alert("Check your inbox to verify your email, then sign in.");
   };
 
   const handlePasswordReset = async (email) => {
