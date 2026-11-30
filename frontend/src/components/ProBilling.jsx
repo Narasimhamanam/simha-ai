@@ -26,23 +26,28 @@ const money = paise => new Intl.NumberFormat("en-IN", {
 }).format(paise / 100);
 
 export default function ProBilling({ user, onLegal }) {
+  return <BillingAccount key={user?.uid || user?.email || "anonymous"} user={user} onLegal={onLegal} />;
+}
+
+function BillingAccount({ user, onLegal }) {
   const [bill, setBill] = useState(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const running = useRef(false);
   const refresh = useCallback(async signal => {
-    setFailed(false);
     try {
       const { data } = await API.get("/api/payments/billing", { signal });
-      if (!signal?.aborted) setBill(data);
+      if (!signal?.aborted) {
+        setBill(data);
+        setFailed(false);
+      }
     } catch {
       if (!signal?.aborted) setFailed(true);
     }
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    setBill(null);
     if (user?.email) refresh(controller.signal);
     return () => controller.abort();
   }, [refresh, user?.email]);
