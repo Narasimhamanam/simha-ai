@@ -87,6 +87,10 @@ app.add_middleware(
 # -----------------------------------
 # ROUTERS
 # -----------------------------------
+from routes.razorpay_billing import router as razorpay_router
+from routes.agent_mode import agent_user, router as agent_router
+app.include_router(agent_router)
+app.include_router(razorpay_router)
 app.include_router(payments_router)
 app.include_router(admin_router)
 app.include_router(auth_router)
@@ -415,7 +419,7 @@ async def analyze_image(request: ImageAnalysisRequest, req: Request, user: dict 
 # -----------------------------------
 @app.post("/generate-email")
 @app.post("/generate-email-draft")
-async def generate_email(request: EmailDraftRequest, req: Request, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("message"))):
+async def generate_email(request: EmailDraftRequest, req: Request, user: dict = Depends(agent_user), receipt: dict = Depends(reserve_quota("message"))):
     rate_limit_check(req)
     user_email = user["email"]
 
@@ -443,7 +447,7 @@ async def generate_email(request: EmailDraftRequest, req: Request, user: dict = 
 # SIMHA RESEARCH: URL SUMMARIZER
 # -----------------------------------
 @app.post("/summarize-url")
-async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("message"))):
+async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request, user: dict = Depends(agent_user), receipt: dict = Depends(reserve_quota("message"))):
     rate_limit_check(req)
     user_email = user["email"]
 
@@ -463,7 +467,7 @@ async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request, use
 # SIMHA PRODUCTIVITY: CALENDAR
 # -----------------------------------
 @app.post("/generate-calendar-event")
-async def generate_calendar_endpoint(request: CalendarEventRequest, req: Request, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("message"))):
+async def generate_calendar_endpoint(request: CalendarEventRequest, req: Request, user: dict = Depends(agent_user), receipt: dict = Depends(reserve_quota("message"))):
     rate_limit_check(req)
     user_email = user["email"]
 

@@ -1,0 +1,12 @@
+.pro-billing {background:#faf7f1;color:#332b25;border:1px solid #d4c9bc;border-radius:16px;padding:clamp(18px,4vw,36px);margin:24px 0;line-height:1.55}
+.pro-billing h2 {font:500 2rem Georgia,serif}
+.pro-billing h3 {font-weight:650}
+.pro-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:12px;margin:18px 0}
+.pro-options>div {padding:16px;border:1px solid #d4c9bc;border-radius:12px}
+.pro-billing button {min-height:42px;text-decoration:underline}
+.pro-options button {background:#91472f;color:white;border-radius:8px;padding:6px 14px;margin-top:10px;text-decoration:none}
+.pro-billing button:disabled {opacity:.65}
+.pro-billing button:focus-visible {outline:3px solid #775139;outline-offset:3px}
+.pro-billing nav {display:flex;gap:16px;flex-wrap:wrap}
+.pro-billing li {overflow-wrap:anywhere}
+

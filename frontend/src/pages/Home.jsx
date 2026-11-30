@@ -1,3 +1,4 @@
+import AgentMode from "./AgentMode";
 import { useState, useEffect, useCallback, useRef } from "react";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
@@ -420,6 +421,8 @@ export default function Home() {
         )}
 
         {/* Dynamic Page Views */}
+        {currentPage === "chat" && <button className="btn-ghost self-end mr-4" onClick={() => setCurrentPage("agent")}>Agent Mode</button>}
+        {currentPage === "agent" && <AgentMode navigate={setCurrentPage} />}
         {currentPage === "chat" && (
           <ChatArea
             theme={theme}
@@ -439,6 +442,7 @@ export default function Home() {
 
         {currentPage === "pricing" && (
           <PricingPage
+            onLegal={tab => { setLegalTab(tab); setCurrentPage("legal"); }}
             user={user}
             usage={usage}
             onBack={() => setCurrentPage("chat")}

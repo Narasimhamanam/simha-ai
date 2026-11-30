@@ -124,6 +124,11 @@ def get_audit_logs_collection():
 async def ensure_indexes():
     """Ensure essential indexes exist for performance, idempotency, and security."""
     try:
+        database = _get_db()
+        if database is not None:
+            await database.agent_limits.create_index("expires", expireAfterSeconds=0)
+            await database.agent_campaigns.create_index([("userId", 1), ("createdAt", -1)])
+            await database.agent_drafts.create_index([("userId", 1), ("campaign", 1)])
         users = get_users_collection()
         if users is not None:
             await users.create_index("email", unique=True, sparse=True)
