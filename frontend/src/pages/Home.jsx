@@ -26,7 +26,7 @@ import {
   onAuthStateChanged,
 } from "firebase/auth";
 import { auth, provider } from "../firebase";
-import { useTheme } from "../context/ThemeContext";
+import { useTheme } from "../context/useTheme";
 import API from "../services/api";
 import { startKeepAlive, stopKeepAlive } from "../services/keepAlive";
 import { AlertCircle, Sparkles } from "lucide-react";

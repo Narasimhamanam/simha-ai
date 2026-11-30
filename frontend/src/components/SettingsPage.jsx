@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Settings, User, Mail, Camera, Check, Shield, Cpu, Sparkles, Zap, Crown } from "lucide-react";
 
 export default function SettingsPage({
-  theme,
+  
   profile,
   setProfile,
   isPro,

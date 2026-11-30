@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import API from "../services/api";
 
-export default function UrlSummarizer({ theme, onClose, credits, fetchCredits, userEmail, isPro }) {
+export default function UrlSummarizer({ onClose, credits, fetchCredits, userEmail, isPro }) {
   const outOfCredits = !isPro && credits !== undefined && credits <= 0;
 
   const [url, setUrl] = useState("");

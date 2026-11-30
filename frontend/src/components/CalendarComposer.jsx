@@ -24,7 +24,7 @@ const SUGGESTED_EVENTS = [
   "1-on-1 performance review sync next Wednesday at 11:30 AM",
 ];
 
-export default function CalendarComposer({ theme, profile, onClose, credits, fetchCredits, isPro }) {
+export default function CalendarComposer({ profile, onClose, credits, fetchCredits, isPro }) {
   const outOfCredits = !isPro && credits !== undefined && credits <= 0;
 
   const [step, setStep] = useState(STEP.PROMPT);

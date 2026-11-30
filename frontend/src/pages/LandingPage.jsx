@@ -7,11 +7,11 @@ import {
   ImageIcon,
   Globe,
   Rocket,
-  Shield,
+  
   Zap,
   Check,
   ChevronRight,
-  HelpCircle,
+  
   ArrowUpRight,
 } from "lucide-react";
 import SimhaCanvas3D from "../components/3d/SimhaCanvas3D";

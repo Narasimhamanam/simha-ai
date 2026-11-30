@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { CheckCircle2, XCircle, Loader2, ArrowRight, RefreshCw, ShieldCheck, Clock } from "lucide-react";
+import { CheckCircle2, XCircle, Loader2, ArrowRight, RefreshCw, ShieldCheck } from "lucide-react";
 import API from "../services/api";
 
 export default function PaymentStatusPage({ onReturnToWorkspace, onRetryPayment }) {

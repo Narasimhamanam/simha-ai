@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import {
   Mail, Send, X, Paperclip, Sparkles, Loader2,
   CheckCircle2, AlertCircle, RefreshCw, Lock, Copy,
-  Check, ArrowRight, Trash2, SlidersHorizontal
+  Check, ArrowRight, Trash2
 } from "lucide-react";
 import { signInWithPopup, GoogleAuthProvider } from "firebase/auth";
 import { auth, gmailProvider } from "../firebase";
@@ -84,7 +84,7 @@ const SUGGESTED_PROMPTS = [
 
 const TONE_OPTIONS = ["Professional", "Casual", "Urgent", "Friendly", "Direct"];
 
-export default function EmailComposer({ theme, profile, onClose, credits, fetchCredits, isPro }) {
+export default function EmailComposer({ profile, onClose, credits, fetchCredits, isPro }) {
   const outOfCredits = !isPro && credits !== undefined && credits <= 0;
 
   const [step, setStep] = useState(STEP.PROMPT);

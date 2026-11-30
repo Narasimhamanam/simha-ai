@@ -22,7 +22,7 @@ export default function SimhaCanvas3D({
 }) {
   const mountRef = useRef(null);
   const selectedAgentRef = useRef(selectedAgent);
-  selectedAgentRef.current = selectedAgent;
+  useEffect(() => { selectedAgentRef.current = selectedAgent; }, [selectedAgent]);
 
   useEffect(() => {
     const container = mountRef.current;

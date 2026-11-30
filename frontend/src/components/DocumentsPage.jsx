@@ -27,22 +27,23 @@ function getFileIcon(fileName) {
   return { Icon: File, color: "var(--ink-3)", bg: "rgba(255,255,255,0.04)" };
 }
 
-export default function DocumentsPage({ theme, user, setActiveChatId, setCurrentPage }) {
+export default function DocumentsPage({ user, setActiveChatId, setCurrentPage }) {
   const [docs, setDocs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [deletingId, setDeletingId] = useState(null);
 
+  const email = user?.email;
   const fetchDocs = useCallback(async () => {
-    if (!user?.email) return;
+    if (!email) return;
     setLoading(true); setError("");
-    try { const res = await API.get(`/get-documents/${encodeURIComponent(user.email)}`); setDocs(res.data || []); }
+    try { const res = await API.get(`/get-documents/${encodeURIComponent(email)}`); setDocs(res.data || []); }
     catch { setError("Could not load documents."); }
     finally { setLoading(false); }
-  }, [user?.email]);
+  }, [email]);
 
-  useEffect(() => { fetchDocs(); }, [fetchDocs]);
+  useEffect(() => { const id = setTimeout(fetchDocs, 0); return () => clearTimeout(id); }, [fetchDocs]);
 
   const handleDelete = async (docId) => {
     setDeletingId(docId);
