@@ -54,7 +54,7 @@ class GroqProvider(BaseAIProvider):
         key = self.api_key or os.getenv("GROQ_API_KEY")
         if not key:
             raise ValueError("GROQ_API_KEY is not configured in the environment.")
-        return Groq(api_key=key)
+        return Groq(api_key=key, max_retries=0, timeout=30)
 
     def generate(
         self,
@@ -64,81 +64,79 @@ class GroqProvider(BaseAIProvider):
         max_tokens: int = 2048,
         max_retries: int = 2,
     ) -> str:
-        from groq import RateLimitError, APIStatusError, APIConnectionError
+        return "".join(self.stream_generate(prompt, system_prompt, temperature, max_tokens))
 
-        client = self._get_client()
-        messages = []
+    def stream_generate(self, prompt, system_prompt=None, temperature=0.3, max_tokens=2048, max_retries=2):
+        import logging
+        from groq import APIError
+        log = logging.getLogger(__name__)
+        messages = [{"role": "user", "content": prompt}]
         if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
-
-        for model in self.models_to_try:
-            for attempt in range(1, max_retries + 1):
-                try:
-                    completion = client.chat.completions.create(
-                        model=model,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        stream=False,
-                    )
-                    return completion.choices[0].message.content or ""
-                except RateLimitError:
-                    wait = 2 ** attempt
-                    if attempt < max_retries:
-                        time.sleep(wait)
-                    else:
-                        break
-                except (APIStatusError, APIConnectionError) as e:
-                    if attempt < max_retries:
-                        time.sleep(1)
-                        continue
-                    break
-                except Exception as e:
-                    print(f"[GroqProvider] Error on {model}: {e}")
-                    break
-
-        return "⚠️ Simha AI service is momentarily busy. Please try again in a moment."
-
-    def stream_generate(
-        self,
-        prompt: str,
-        system_prompt: Optional[str] = None,
-        temperature: float = 0.3,
-        max_tokens: int = 2048,
-        max_retries: int = 2,
-    ) -> Generator[str, None, None]:
-        from groq import RateLimitError, APIStatusError, APIConnectionError
-
-        client = self._get_client()
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
-
+            messages.insert(0, {"role": "system", "content": system_prompt})
         emitted = False
-        for model in self.models_to_try:
-            for attempt in range(1, max_retries + 1):
+        if os.getenv("GROQ_API_KEY") or self.api_key:
+            with self._get_client() as client:
+                models = list(self.models_to_try)
                 try:
-                    completion = client.chat.completions.create(
-                        model=model,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        stream=True,
-                    )
-                    for chunk in completion:
-                        delta = chunk.choices[0].delta.content
-                        if delta:
-                            emitted = True
-                            yield delta
-                    return
-                except (RateLimitError, APIStatusError, APIConnectionError):
-                    if emitted:
-                        raise
-                    if attempt < max_retries:
-                        time.sleep(2 ** attempt)
-        raise RuntimeError("No streaming model available")
+                    available = [m.id for m in client.models.list().data]
+                    preferred = [m for m in models if m in available]
+                    chat_models = [m for m in available if any(x in m.lower() for x in
+                                   ("llama", "gpt-oss", "qwen", "kimi", "gemma"))
+                                   and not any(x in m.lower() for x in ("guard", "safety", "embed", "tts"))]
+                    models = list(dict.fromkeys(preferred + chat_models))
+                except APIError as exc:
+                    log.warning("Groq catalog unavailable status=%s", getattr(exc, "status_code", None))
+                for model in models:
+                    try:
+                        with client.chat.completions.create(model=model, messages=messages,
+                                max_completion_tokens=max_tokens, temperature=temperature, stream=True) as stream:
+                            for chunk in stream:
+                                if chunk.choices and chunk.choices[0].delta.content:
+                                    emitted = True
+                                    yield chunk.choices[0].delta.content
+                        if emitted:
+                            return
+                    except APIError as exc:
+                        status = getattr(exc, "status_code", None)
+                        log.warning("Groq generation model=%s status=%s", model, status)
+                        if emitted:
+                            raise
+                        if status in (401, 403):
+                            break
+        key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if key:
+            import httpx
+            import json
+            with httpx.Client(base_url="https://generativelanguage.googleapis.com/v1beta/",
+                              headers={"x-goog-api-key": key}, timeout=30) as client:
+                catalog = client.get("models", params={"pageSize": 1000})
+                catalog.raise_for_status()
+                models = [m["name"] for m in catalog.json().get("models", [])
+                          if "generateContent" in m.get("supportedGenerationMethods", [])
+                          and "flash" in m["name"] and not any(x in m["name"] for x in
+                          ("image", "audio", "tts", "robot", "live", "computer-use"))]
+                payload = {"contents": [{"parts": [{"text": prompt}]}],
+                           "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}}
+                if system_prompt:
+                    payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+                for model in models:
+                    with client.stream("POST", model + ":streamGenerateContent", params={"alt": "sse"}, json=payload) as res:
+                        if res.status_code != 200:
+                            log.warning("Gemini generation model=%s status=%s", model, res.status_code)
+                            if res.status_code in (401, 403):
+                                break
+                            continue
+                        for line in res.iter_lines():
+                            if line.startswith("data:"):
+                                event = json.loads(line[5:])
+                                for candidate in event.get("candidates", [])[:1]:
+                                    for part in candidate.get("content", {}).get("parts", []):
+                                        if part.get("text") and not part.get("thought"):
+                                            emitted = True
+                                            yield part["text"]
+                        if emitted:
+                            return
+        raise RuntimeError("No configured provider produced a reply.")
 
 
 class ModelRouter:
