@@ -35,17 +35,16 @@ function BillingAccount({ user, onLegal }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const running = useRef(false);
-  const refresh = useCallback(async signal => {
-    try {
-      const { data } = await API.get("/api/payments/billing", { signal });
+  const refresh = useCallback(signal => API.get("/api/payments/billing", { signal })
+    .then(({ data }) => {
       if (!signal?.aborted) {
         setBill(data);
         setFailed(false);
       }
-    } catch {
+    })
+    .catch(() => {
       if (!signal?.aborted) setFailed(true);
-    }
-  }, []);
+    }), []);
   useEffect(() => {
     const controller = new AbortController();
     if (user?.email) refresh(controller.signal);
