@@ -1,12 +1,19 @@
-import { createContext, useContext, useState, useEffect } from "react";
+import { useState, useEffect, useSyncExternalStore } from "react";
 
-const ThemeContext = createContext(null);
+import { ThemeContext } from "./useTheme";
+
+function subscribe(listener) {
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  media.addEventListener("change", listener);
+  return () => media.removeEventListener("change", listener);
+}
+const systemDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches;
 
 function resolveInitialTheme() {
   try {
     const stored = localStorage.getItem("simha-theme") || localStorage.getItem("astra-theme");
     if (stored === "light" || stored === "dark" || stored === "system") return stored;
-  } catch {}
+  } catch { /* Storage can be disabled by browser settings. */ }
   return "system";
 }
 
@@ -28,24 +35,13 @@ function applyTheme(preference) {
 
 export function ThemeProvider({ children }) {
   const [preference, setPreference] = useState(resolveInitialTheme);
-  const [effective, setEffective] = useState(() => applyTheme(resolveInitialTheme()));
-
+  const dark = useSyncExternalStore(subscribe, systemDark);
+  const effective = preference === "system" ? (dark ? "dark" : "light") : preference;
   useEffect(() => {
-    const eff = applyTheme(preference);
-    setEffective(eff);
-    try {
-      localStorage.setItem("simha-theme", preference);
-      localStorage.setItem("astra-theme", preference);
-    } catch {}
-  }, [preference]);
-
-  useEffect(() => {
-    if (preference !== "system") return;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const handler = () => { const eff = applyTheme("system"); setEffective(eff); };
-    mq.addEventListener("change", handler);
-    return () => mq.removeEventListener("change", handler);
-  }, [preference]);
+    applyTheme(effective);
+    try { localStorage.setItem("simha-theme", preference); }
+    catch { /* Apply the theme even if storage is disabled. */ }
+  }, [effective, preference]);
 
   const value = {
     preference,
@@ -57,8 +53,3 @@ export function ThemeProvider({ children }) {
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
-export function useTheme() {
-  const ctx = useContext(ThemeContext);
-  if (!ctx) throw new Error("useTheme must be used within <ThemeProvider>");
-  return ctx;
-}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { History, MessageSquare, Search, ArrowRight, Clock, Plus } from "lucide-react";
 
-export default function ChatHistoryPage({ theme, chats, setActiveChatId, setCurrentPage }) {
+export default function ChatHistoryPage({ chats, setActiveChatId, setCurrentPage }) {
   const [search, setSearch] = useState("");
 
   const filtered = chats.filter(c =>

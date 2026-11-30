@@ -1,6 +1,9 @@
 import os
 import asyncio
 import httpx
+import json
+import uuid
+import anyio
 import base64
 import datetime
 from contextlib import asynccontextmanager
@@ -31,14 +34,12 @@ from agents.router import route_query
 from agents.email_agent import generate_email_draft
 from agents.automation_agent import summarize_url, generate_calendar_event
 from memory.chat_memory import conversation_memory
-from rag.pdf_processor import process_pdf, process_document
-from rag.vector_store import create_vector_store
-from rag.rag_chain import ask_pdf, query_document_rag
+from rag.stored_documents import answer, embeddings, extract_chunks
 
 from services.entitlement import get_user_entitlement
 from services.usage import (
     check_user_quota,
-    record_user_usage,
+    reserve_quota,
     get_usage_summary,
 )
 from security.rate_limiter import rate_limit_check
@@ -157,140 +158,124 @@ async def require_document(identifier, user):
     collection = get_documents_collection()
     if collection is None:
         raise HTTPException(503, "Document storage is unavailable.")
-    if not await collection.find_one(query, {"_id": 1}):
+    document = await collection.find_one(query)
+    if not document:
         raise HTTPException(404, "Document not found.")
+    return document
 
 
+@app.post("/v1/chat/stream")
 @app.post("/stream-chat")
 @app.post("/streamchat")
 @app.post("/api/streamchat")
-async def stream_chat(request: ChatRequest, req: Request, user: dict = Depends(get_current_user)):
+async def stream_chat(request: ChatRequest, req: Request, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("message"))):
     rate_limit_check(req)
 
     user_id = user["email"]
     chat_id = request.chat_id
     if request.doc_id or request.file_name or request.doc_context:
-        await require_document(request.doc_id, user)
+        document = await require_document(request.doc_id, user)
 
     # Resolve message from query or direct message
     message = None
     if request.query:
-        agent = (request.agent or "study").lower()
+        agent = (request.agent or "chat").lower()
         if agent.startswith("coding") or agent.startswith("code"):
             message = f"coding: {request.query}"
         elif agent.startswith("productivity"):
             message = f"productivity: {request.query}"
         elif agent.startswith("wisdom") or agent.startswith("divine"):
             message = f"wisdom: {request.query}"
-        else:
+        elif agent == "study":
             message = f"study: {request.query}"
+        else:
+            message = f"chat: {request.query}"
     elif request.message:
         message = request.message
 
     if not message:
         raise HTTPException(status_code=400, detail="Missing query or message.")
 
-    # 1. Quota Check
-    await check_user_quota(user_id, request_type="message")
-
-    # 2. Build conversation history
+    canonical = req.url.path == "/v1/chat/stream"
+    collection = get_chat_collection()
+    if collection is None:
+        raise HTTPException(503, "Chat storage unavailable.")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    raw_message = request.query or request.message
+    if not chat_id:
+        created = await collection.insert_one({"user_email": user_id, "title": raw_message[:70],
+                                               "messages": [], "updated_at": now})
+        chat_id = str(created.inserted_id)
+    key = owned(chat_id, user)
+    chat = await collection.find_one(key, {"messages": {"$slice": -24}})
+    if chat is None:
+        raise HTTPException(404, "Chat not found.")
     history = []
-    if chat_id:
-        collection = get_chat_collection()
-        if collection is not None:
-            try:
-                doc = await collection.find_one(owned(chat_id, user))
-                if not doc:
-                    raise HTTPException(404, "Chat not found.")
-                if doc.get("messages"):
-                    raw_msgs = doc["messages"][-40:]
-                    for i in range(0, len(raw_msgs) - 1, 2):
-                        u = raw_msgs[i]
-                        a = raw_msgs[i + 1] if i + 1 < len(raw_msgs) else None
-                        if u.get("role") == "user" and a and a.get("role") == "assistant":
-                            history.append({"user": u["content"], "assistant": a["content"]})
-            except HTTPException:
-                raise
-            except Exception:
-                raise HTTPException(503, "Chat history unavailable.")
+    for turn in chat.get("messages", []):
+        if turn.get("role") == "user":
+            history.append({"user": turn.get("content", "")[:1500], "assistant": ""})
+        elif history and turn.get("role") == "assistant":
+            history[-1]["assistant"] = turn.get("content", "")[:2000]
+    user_turn = {"id": uuid.uuid4().hex, "role": "user", "content": raw_message, "file": request.file_name}
+    await collection.update_one(key, {"$push": {"messages": user_turn}, "$set": {"updated_at": now}})
+    reply_id = uuid.uuid4().hex
 
-    if not history and user_id in conversation_memory:
-        history = conversation_memory[user_id][-20:]
-
-    # 3. Stream generator with Groq semaphore and usage recording
-    async def generate():
-        full_response = ""
+    async def events():
+        fragments = []
+        finished = False
         try:
+            yield "meta", {"chat_id": chat_id, "message_id": reply_id, "agent": request.agent or "chat"}
             async with groq_semaphore:
-                loop = asyncio.get_event_loop()
-                # If document is attached, perform grounded RAG retrieval
                 if request.doc_id or request.file_name or request.doc_context:
-                    query_text = request.query or request.message or message
-                    rag_result = await loop.run_in_executor(
-                        None, lambda: query_document_rag(question=query_text, doc_id=request.doc_id)
-                    )
-                    response_text = rag_result.get("response", "")
-                    sources = rag_result.get("sources", [])
-                    if sources:
-                        citation_lines = "\n\n**Sources:**\n" + "\n".join([f"• `{s['filename']}` — Page {s.get('page', 1)}" for s in sources])
-                        response_text += citation_lines
-                    if not response_text:
-                        raise ValueError("Empty document answer")
-                    full_response = response_text
-                    yield response_text
+                    result = await answer(raw_message, document)
+                    fragments.append(result["response"])
+                    receipt["used"] = True
+                    yield "delta", {"text": result["response"]}
+                    yield "sources", result["sources"]
                 else:
                     from starlette.concurrency import iterate_in_threadpool
-
-                    upstream = await asyncio.to_thread(route_query, message, history, stream=True)
-                    async for delta in iterate_in_threadpool(iter(upstream)):
+                    stream = await asyncio.to_thread(route_query, message, history, stream=True)
+                    async for delta in iterate_in_threadpool(iter(stream)):
                         if delta:
-                            full_response += delta
-                            yield delta
-        except Exception as exc:
-            err_msg = "Simha AI is momentarily processing high volume. Please try again."
-            full_response = ""
-            yield err_msg
-            print(f"[Simha Stream] Error: {exc}")
+                            fragments.append(delta)
+                            receipt["used"] = True
+                            yield "delta", {"text": delta}
+            if not fragments:
+                raise RuntimeError("Empty model response")
+            finished = True
+        except Exception:
+            yield "error", {"code": "PROVIDER_BUSY", "message": "Generation interrupted. Please retry.",
+                            "retryable": not fragments}
         finally:
-            if full_response:
-                # Record usage upon completion
-                await record_user_usage(user_id, request_type="message", tokens_estimated=len(full_response) // 4)
+            if fragments:
+                turn = {"id": reply_id, "role": "assistant", "content": "".join(fragments),
+                        "partial": not finished, "parent_id": user_turn["id"]}
+                with anyio.CancelScope(shield=True):
+                    await collection.update_one(key, {"$push": {"messages": turn}})
+        if finished:
+            summary = await get_usage_summary(user_id)
+            yield "done", {"finish_reason": "stop", "usage": {"used": summary["messages_used"],
+                                                               "limit": summary["messages_limit"]}}
 
-                # Update in-memory history
-                if user_id not in conversation_memory:
-                    conversation_memory[user_id] = []
-                conversation_memory[user_id].append({"user": message, "assistant": full_response})
-                if len(conversation_memory[user_id]) > 30:
-                    conversation_memory[user_id] = conversation_memory[user_id][-30:]
-
-                # Persist to MongoDB
-                if chat_id:
-                    collection = get_chat_collection()
-                    if collection is not None:
-                        try:
-                            await collection.update_one(
-                                owned(chat_id, user),
-                                {
-                                    "$push": {
-                                        "messages": {
-                                            "$each": [
-                                                {"role": "user", "content": request.query or message, "file": request.file_name},
-                                                {"role": "assistant", "content": full_response},
-                                            ]
-                                        }
-                                    },
-                                    "$set": {"updated_at": datetime.datetime.now(datetime.timezone.utc)},
-                                },
-                            )
-                        except Exception as db_err:
-                            print("[Simha Stream] DB save error:", db_err)
-
-    return StreamingResponse(generate(), media_type="text/plain")
+    async def body():
+        from contextlib import aclosing
+        async with aclosing(events()) as messages:
+            async for event, payload in messages:
+                if canonical:
+                    yield f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+                elif event == "delta":
+                    yield payload["text"]
+                elif event == "error":
+                    yield payload["message"]
+                elif event == "sources":
+                    yield "".join(f"\n[{row['filename']} · p. {row['page']}]" for row in payload)
+    return StreamingResponse(body(), media_type="text/event-stream" if canonical else "text/plain",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/chat")
 @app.post("/api/chat")
-async def chat_endpoint(request: ChatRequest, req: Request, user: dict = Depends(get_current_user)):
+async def chat_endpoint(request: ChatRequest, req: Request, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("message"))):
     rate_limit_check(req)
     user_id = user["email"]
 
@@ -298,7 +283,6 @@ async def chat_endpoint(request: ChatRequest, req: Request, user: dict = Depends
     if not message:
         raise HTTPException(status_code=400, detail="Missing query or message.")
 
-    await check_user_quota(user_id, request_type="message")
 
     if user_id not in conversation_memory:
         conversation_memory[user_id] = []
@@ -307,7 +291,7 @@ async def chat_endpoint(request: ChatRequest, req: Request, user: dict = Depends
     response = route_query(message, history, stream=False)
 
     conversation_memory[user_id].append({"user": message, "assistant": response})
-    await record_user_usage(user_id, request_type="message")
+    receipt["used"] = True
 
     return {"response": response}
 
@@ -316,7 +300,7 @@ async def chat_endpoint(request: ChatRequest, req: Request, user: dict = Depends
 # SIMHA VISION (IMAGE ANALYSIS)
 # -----------------------------------
 @app.post("/analyze-image")
-async def analyze_image(request: ImageAnalysisRequest, req: Request, user: dict = Depends(get_current_user)):
+async def analyze_image(request: ImageAnalysisRequest, req: Request, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("image"))):
     rate_limit_check(req)
     user_email = user["email"]
 
@@ -330,7 +314,6 @@ async def analyze_image(request: ImageAnalysisRequest, req: Request, user: dict 
             detail=f"Image exceeds maximum allowed size of {MAX_IMAGE_SIZE_BYTES // (1024 * 1024)}MB.",
         )
 
-    await check_user_quota(user_email, request_type="image")
 
     # ── Option 1: Google Gemini (REST API via httpx or SDK) ─────────────────
     gemini_api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
@@ -377,7 +360,7 @@ async def analyze_image(request: ImageAnalysisRequest, req: Request, user: dict 
                             parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
                             text = parts[0].get("text", "") if parts else ""
                             if text:
-                                await record_user_usage(user_email, request_type="image")
+                                receipt["used"] = True
                                 return {"response": text, "model": model}
                 except Exception as model_err:
                     print(f"[Simha Vision] Gemini model {model} attempt notice: {model_err}")
@@ -413,7 +396,7 @@ async def analyze_image(request: ImageAnalysisRequest, req: Request, user: dict 
                 )
                 response_text = completion.choices[0].message.content or ""
                 if response_text:
-                    await record_user_usage(user_email, request_type="image")
+                    receipt["used"] = True
                     return {"response": response_text, "model": g_model}
             except Exception as groq_exc:
                 print(f"[Simha Vision] Groq {g_model} error: {groq_exc}")
@@ -432,14 +415,13 @@ async def analyze_image(request: ImageAnalysisRequest, req: Request, user: dict 
 # -----------------------------------
 @app.post("/generate-email")
 @app.post("/generate-email-draft")
-async def generate_email(request: EmailDraftRequest, req: Request, user: dict = Depends(get_current_user)):
+async def generate_email(request: EmailDraftRequest, req: Request, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("message"))):
     rate_limit_check(req)
     user_email = user["email"]
 
     if not request.prompt or not request.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt is required.")
 
-    await check_user_quota(user_email, request_type="message")
 
     try:
         draft = generate_email_draft(
@@ -451,7 +433,7 @@ async def generate_email(request: EmailDraftRequest, req: Request, user: dict = 
             tone=request.tone or "professional",
             additional_instructions=request.additional_instructions or "",
         )
-        await record_user_usage(user_email, request_type="message")
+        receipt["used"] = True
         return draft
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Email draft failed: {str(exc)}")
@@ -461,18 +443,17 @@ async def generate_email(request: EmailDraftRequest, req: Request, user: dict = 
 # SIMHA RESEARCH: URL SUMMARIZER
 # -----------------------------------
 @app.post("/summarize-url")
-async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request, user: dict = Depends(get_current_user)):
+async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("message"))):
     rate_limit_check(req)
     user_email = user["email"]
 
     if not request.url or not request.url.startswith("http"):
         raise HTTPException(status_code=400, detail="A valid HTTP/HTTPS URL is required.")
 
-    await check_user_quota(user_email, request_type="message")
 
     try:
         result = await summarize_url(request.url)
-        await record_user_usage(user_email, request_type="message")
+        receipt["used"] = True
         return result
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"URL summarization failed: {str(exc)}")
@@ -482,18 +463,17 @@ async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request, use
 # SIMHA PRODUCTIVITY: CALENDAR
 # -----------------------------------
 @app.post("/generate-calendar-event")
-async def generate_calendar_endpoint(request: CalendarEventRequest, req: Request, user: dict = Depends(get_current_user)):
+async def generate_calendar_endpoint(request: CalendarEventRequest, req: Request, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("message"))):
     rate_limit_check(req)
     user_email = user["email"]
 
     if not request.prompt or not request.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt is required.")
 
-    await check_user_quota(user_email, request_type="message")
 
     try:
         event = generate_calendar_event(prompt=request.prompt.strip(), sender_name=request.sender_name or "")
-        await record_user_usage(user_email, request_type="message")
+        receipt["used"] = True
         return event
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Calendar event generation failed: {str(exc)}")
@@ -504,85 +484,41 @@ async def generate_calendar_endpoint(request: CalendarEventRequest, req: Request
 # -----------------------------------
 @app.post("/upload-pdf")
 async def upload_pdf(
+    receipt: dict = Depends(reserve_quota("document")),
     user: dict = Depends(get_current_user),
     file: UploadFile = File(...),
     user_email: str = Form(""),
     chat_id: str = Form(""),
 ):
     user_email = user["email"]
-    ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md", ".csv", ".rst"}
-    import uuid
-    from pathlib import Path as _Path
-
-    # Check quota for document processing
-    await check_user_quota(user_email or "guest", request_type="document")
-
+    collection = get_documents_collection()
+    if collection is None:
+        raise HTTPException(503, "Document storage unavailable.")
     content = await file.read(MAX_DOC_SIZE_BYTES + 1)
-    file_size = len(content)
-
-    if file_size > MAX_DOC_SIZE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File exceeds maximum allowed size of {MAX_DOC_SIZE_BYTES // (1024*1024)}MB.",
-        )
-
-    ext = _Path(file.filename or "").suffix.lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=415,
-            detail=f"Unsupported file type '{ext}'. Accepted: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
-        )
-
-    # Collision-safe filename: uuid4 prefix keeps concurrent uploads isolated
-    safe_name = f"{uuid.uuid4().hex}{ext}"
-    os.makedirs("uploads", exist_ok=True)
-    file_path = os.path.join("uploads", safe_name)
-    with open(file_path, "wb") as buffer:
-        buffer.write(content)
-
-    # Assign persistent doc_id (from MongoDB or deterministic UUID)
-    doc_id = uuid.uuid4().hex[:16]
-    docs_collection = get_documents_collection()
-    if docs_collection is not None and user_email:
-        doc_record = {
-            "user_email": user_email,
-            "file_name": file.filename,
-            "file_size": file_size,
-            "file_type": file.content_type or f"application/{ext.lstrip('.')}",
-            "chat_id": chat_id or None,
-            "pages": 0,
-            "uploaded_at": datetime.datetime.now(datetime.timezone.utc),
-        }
-        res = await docs_collection.insert_one(doc_record)
-        doc_id = str(res.inserted_id)
-
-    # Process and vectorize (supports PDF, DOCX, TXT, CSV, MD)
+    if len(content) > MAX_DOC_SIZE_BYTES:
+        raise HTTPException(413, "Document exceeds the configured size limit.")
     try:
-        chunks = process_pdf(file_path, filename=file.filename, doc_id=doc_id)
-        create_vector_store(chunks)
-        if docs_collection is not None and user_email and doc_id:
-            try:
-                await docs_collection.update_one(
-                    {"_id": ObjectId(doc_id)},
-                    {"$set": {"pages": len(chunks)}},
-                )
-            except Exception:
-                pass
-    except Exception as proc_err:
-        # Cleanup orphan file on failure
-        try:
-            os.remove(file_path)
-        except OSError:
-            pass
-        raise HTTPException(status_code=422, detail=f"Document processing failed: {str(proc_err)}")
-
-    await record_user_usage(user_email or "guest", request_type="document")
+        chunks = await asyncio.to_thread(extract_chunks, content, file.filename or "")
+    except Exception as exc:
+        raise HTTPException(422, "No readable passages or file exceeds indexing limits.") from exc
+    model = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2")
+    vectors = await embeddings([c["text"] for c in chunks], model)
+    if vectors:
+        for chunk, vector in zip(chunks, vectors):
+            chunk["embedding"] = vector
+    pages = max(c["page"] for c in chunks)
+    record = {"user_email": user_email, "file_name": file.filename, "file_size": len(content),
+              "chat_id": chat_id or None, "file_type": file.content_type, "pages": pages,
+              "uploaded_at": datetime.datetime.now(datetime.timezone.utc), "chunks": chunks,
+              "embedding_model": model if vectors else None}
+    doc_id = str((await collection.insert_one(record)).inserted_id)
+    receipt["used"] = True
 
     return {
         "message": "Document indexed successfully in Simha Docs",
         "doc_id": doc_id,
         "file_name": file.filename,
-        "pages": len(chunks),
+        "pages": pages,
         "status": "ready",
     }
 
@@ -597,7 +533,7 @@ async def get_documents(user_email: str, user: dict = Depends(get_current_user))
     if docs_collection is None:
         return []
 
-    cursor = docs_collection.find({"user_email": user_email}, sort=[("uploaded_at", -1)])
+    cursor = docs_collection.find({"user_email": user_email}, {"chunks": 0}, sort=[("uploaded_at", -1)])
     docs = []
     async for doc in cursor:
         uploaded = doc.get("uploaded_at")
@@ -625,12 +561,13 @@ async def delete_document(doc_id: str, user: dict = Depends(get_current_user)):
 
 
 @app.post("/ask-pdf")
-async def ask_pdf_question(request: ChatRequest, user: dict = Depends(get_current_user)):
-    await require_document(request.doc_id, user)
+async def ask_pdf_question(request: ChatRequest, user: dict = Depends(get_current_user), receipt: dict = Depends(reserve_quota("message"))):
+    document = await require_document(request.doc_id, user)
     question = request.message or request.query
     if not question:
         raise HTTPException(status_code=400, detail="Question is required.")
-    result = query_document_rag(question=question, doc_id=request.doc_id)
+    result = await answer(question, document)
+    receipt["used"] = True
     return result
 
 

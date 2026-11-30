@@ -304,8 +304,8 @@ class CashfreeService:
             return {
                 "success": True,
                 "status": "SUCCESS",
-                "amount": float(link_data.get("link_amount_paid", ASTRA_PASS_AMOUNT_INR)),
-                "currency": link_data.get("link_currency", ASTRA_PASS_CURRENCY),
+                "amount": float(link_data.get("link_amount_paid") or 0),
+                "currency": link_data.get("link_currency") or "",
                 "provider_payment_id": provider_payment_id,
                 "bank_reference": bank_ref,
                 "payment_method": payment_method,
@@ -340,8 +340,8 @@ class CashfreeService:
                                 return {
                                     "success": True,
                                     "status": "SUCCESS",
-                                    "amount": float(p.get("payment_amount", ASTRA_PASS_AMOUNT_INR)),
-                                    "currency": p.get("payment_currency", ASTRA_PASS_CURRENCY),
+                                    "amount": float(p.get("payment_amount") or 0),
+                                    "currency": p.get("payment_currency") or "",
                                     "provider_payment_id": str(p.get("cf_payment_id")),
                                     "bank_reference": str(p.get("bank_reference", "")),
                                     "payment_method": p.get("payment_group", "CASHFREE"),
@@ -406,44 +406,51 @@ class CashfreeService:
             print(f"[Cashfree] Order {order_id} was already verified as SUCCESS. Skipping redundant grant.")
             return True
 
-        now = datetime.now(timezone.utc)
         user_email = payment.get("email") or payment.get("user_id")
 
-        # Atomically update payment record to SUCCESS
-        await payments_col.update_one(
-            {"_id": payment["_id"]},
-            {
-                "$set": {
-                    "status": "SUCCESS",
-                    "provider_payment_id": provider_payment_id or payment.get("provider_payment_id"),
-                    "provider_reference": provider_reference or payment.get("provider_reference"),
-                    "payment_method": payment_method,
-                    "raw_response": raw_response or {},
-                    "verified_at": now,
-                    "updated_at": now,
-                }
-            },
-        )
+        async def grant(session):
+            now = datetime.now(timezone.utc)
 
-        # Activate 7-Day Pass in user profile & entitlement collection
-        await activate_7_day_pass(
-            user_email=user_email,
-            source_payment_id=payment.get("order_id", order_id),
-        )
+            # Atomically update payment record to SUCCESS
+            claimed = await payments_col.update_one(
+                {"_id": payment["_id"], "status": {"$ne": "SUCCESS"}},
+                {
+                    "$set": {
+                        "status": "SUCCESS",
+                        "provider_payment_id": provider_payment_id or payment.get("provider_payment_id"),
+                        "provider_reference": provider_reference or payment.get("provider_reference"),
+                        "payment_method": payment_method,
+                        "raw_response": raw_response or {},
+                        "verified_at": now,
+                        "updated_at": now,
+                    }
+                }, session=session,
+            )
+            if not claimed.modified_count:
+                return
 
-        # Audit log creation
-        audit_col = get_audit_logs_collection()
-        if audit_col is not None:
-            await audit_col.insert_one({
-                "action": "PAYMENT_SUCCESS",
-                "provider": "cashfree",
-                "user_email": user_email,
-                "order_id": payment.get("order_id", order_id),
-                "provider_payment_id": provider_payment_id,
-                "amount": ASTRA_PASS_AMOUNT_INR,
-                "currency": ASTRA_PASS_CURRENCY,
-                "timestamp": now,
-            })
+            # Activate 7-Day Pass in user profile & entitlement collection
+            await activate_7_day_pass(
+                user_email=user_email,
+                source_payment_id=payment.get("order_id", order_id), session=session,
+            )
+
+            # Audit log creation
+            audit_col = get_audit_logs_collection()
+            if audit_col is not None:
+                await audit_col.insert_one({
+                    "action": "PAYMENT_SUCCESS",
+                    "provider": "cashfree",
+                    "user_email": user_email,
+                    "order_id": payment.get("order_id", order_id),
+                    "provider_payment_id": provider_payment_id,
+                    "amount": ASTRA_PASS_AMOUNT_INR,
+                    "currency": ASTRA_PASS_CURRENCY,
+                    "timestamp": now,
+                }, session=session)
+
+        async with await payments_col.database.client.start_session() as session:
+            await session.with_transaction(grant)
 
         print(f"[Cashfree] Successfully verified payment & activated Simha 7-Day Pass for {user_email}")
         return True

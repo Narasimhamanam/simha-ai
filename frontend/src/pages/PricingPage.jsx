@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Check, Zap, ArrowLeft, ShieldCheck, Lock, Sparkles, Loader2, Calendar, RefreshCw } from "lucide-react";
+import { Check, Zap, ArrowLeft, ShieldCheck, Lock, Sparkles, Loader2, Calendar } from "lucide-react";
 import API from "../services/api";
 
-export default function PricingPage({ user, usage, onBack, onStartFree }) {
+export default function PricingPage({ user, usage, onBack }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const isPassActive = usage?.is_premium || usage?.plan === "ASTRA_7_DAY" || usage?.plan === "SIMHA_7_DAY";

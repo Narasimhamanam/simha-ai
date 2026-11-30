@@ -9,3 +9,7 @@ chroma_db/
 .gitignore
 test_mongo.py
 *.md
+
+**/chroma_db/
+**/__pycache__/
+tests/

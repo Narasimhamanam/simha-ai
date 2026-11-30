@@ -1,19 +1,19 @@
 import { useState, useEffect } from "react";
 import {
-  Users,
-  CreditCard,
-  TrendingUp,
+  
+  
+  
   ShieldAlert,
   Search,
-  CheckCircle,
-  XCircle,
-  Clock,
-  UserCheck,
+  
+  
+  
+  
   RefreshCw,
   Gift,
   ArrowLeft,
-  ExternalLink,
-  ShieldCheck,
+  
+  
 } from "lucide-react";
 import API from "../services/api";
 
@@ -54,7 +54,8 @@ export default function AdminDashboard({ user, onBack }) {
   };
 
   useEffect(() => {
-    fetchData();
+    const id = setTimeout(fetchData, 0);
+    return () => clearTimeout(id);
   }, [user]);
 
   const handleGrantPass = async (e) => {
@@ -62,7 +63,7 @@ export default function AdminDashboard({ user, onBack }) {
     if (!grantEmail) return;
     setGrantMsg("");
     try {
-      const res = await API.post(
+      await API.post(
         "/api/admin/entitlement/grant",
         { email: grantEmail, days: Number(grantDays), reason: "Admin console manual grant" }
       );

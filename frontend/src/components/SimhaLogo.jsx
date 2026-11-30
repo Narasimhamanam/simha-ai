@@ -2,7 +2,7 @@ export default function SimhaLogo({
   size = "md",
   showWordmark = true,
   showTagline = true,
-  variant = "default",
+
   className = "",
 }) {
   // Dimensions mapping

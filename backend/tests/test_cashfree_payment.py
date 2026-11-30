@@ -393,7 +393,7 @@ class TestCashfreePayment(unittest.TestCase):
     def test_19_free_user_restrictions(self, mock_get_usages, mock_get_entitlement):
         mock_get_entitlement.return_value = {"is_active": False, "plan": "FREE"}
         mock_col = AsyncMock()
-        mock_col.find_one.return_value = {
+        mock_col.find_one_and_update.return_value = {
             "user_id": "free@astra.ai",
             "messages_count": FREE_DAILY_MESSAGES,  # Already used all 10 messages
             "document_requests": 0,

@@ -17,22 +17,53 @@ async def get_or_create_daily_usage(email: str, today_str: str) -> dict:
     if usages_col is None:
         return {"messages_count": 0, "document_requests": 0, "image_requests": 0}
 
-    doc = await usages_col.find_one({"user_id": email, "date": today_str})
-    if not doc:
-        new_doc = {
-            "user_id": email,
-            "email": email,
-            "date": today_str,
-            "messages_count": 0,
-            "tokens_estimated": 0,
-            "document_requests": 0,
-            "image_requests": 0,
-            "created_at": datetime.now(timezone.utc),
-            "updated_at": datetime.now(timezone.utc),
-        }
-        await usages_col.insert_one(new_doc)
-        return new_doc
-    return doc
+    from pymongo import ReturnDocument
+    from pymongo.errors import DuplicateKeyError
+    key = {"user_id": email, "date": today_str}
+    now = datetime.now(timezone.utc)
+    try:
+        return await usages_col.find_one_and_update(
+            key, {"$setOnInsert": {"email": email, "messages_count": 0, "document_requests": 0,
+                                   "image_requests": 0, "tokens_estimated": 0,
+                                   "created_at": now, "updated_at": now}},
+            upsert=True, return_document=ReturnDocument.AFTER)
+    except DuplicateKeyError:
+        return await usages_col.find_one(key)
+
+
+def reserve_quota(kind):
+    from fastapi import Depends
+    from security.auth import get_current_user
+
+    async def reservation(user: dict = Depends(get_current_user)):
+        collection = get_usages_collection()
+        if collection is None:
+            raise HTTPException(503, "Usage storage unavailable.")
+        email = user["email"]
+        day = datetime.now(timezone.utc).date().isoformat()
+        premium = (await get_user_entitlement(email)).get("is_active", False)
+        field = "document_requests" if kind == "document" else "messages_count"
+        if kind == "document":
+            limit = PREMIUM_DAILY_DOCS if premium else FREE_DAILY_DOCS
+        else:
+            limit = PREMIUM_DAILY_MESSAGES if premium else FREE_DAILY_MESSAGES
+        await get_or_create_daily_usage(email, day)
+        key = {"user_id": email, "date": day}
+        increments = {field: 1}
+        if kind == "image":
+            increments["image_requests"] = 1
+        result = await collection.update_one({**key, field: {"$lt": limit}}, {"$inc": increments})
+        if not result.modified_count:
+            raise HTTPException(402, detail={"error": "QUOTA_EXCEEDED", "message": "Daily limit reached."})
+        receipt = {"used": False}
+        try:
+            yield receipt
+        finally:
+            if not receipt["used"]:
+                import anyio
+                with anyio.CancelScope(shield=True):
+                    await collection.update_one(key, {"$inc": {k: -v for k, v in increments.items()}})
+    return reservation
 
 
 async def check_user_quota(email: str, request_type: str = "message") -> dict:

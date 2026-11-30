@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import { Mic, MicOff, AlertCircle, Check, Loader2, Volume2 } from "lucide-react";
+import { Mic, MicOff, AlertCircle, Check, Loader2 } from "lucide-react";
 
 // Safe cross-browser check for SpeechRecognition
 const getSpeechRecognitionClass = () => {
@@ -7,7 +7,7 @@ const getSpeechRecognitionClass = () => {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
 };
 
-export default function VoiceInput({ onTranscript, theme, disabled }) {
+export default function VoiceInput({ onTranscript, disabled }) {
   const [status, setStatus] = useState("idle"); // "idle" | "listening" | "processing" | "completed" | "permission_denied" | "unsupported" | "error"
   const [interimText, setInterimText] = useState("");
   const [errorDetails, setErrorDetails] = useState("");

@@ -28,4 +28,7 @@ def route_query(query: str, history, stream: bool = False):
         return study_agent(cleaned_query, history, stream=stream)
 
     else:
-        return study_agent(query.strip(), history, stream=stream)
+        from llm import generate_response
+        import json
+        prompt = json.dumps({"history": history, "message": query.removeprefix("chat:").strip()})
+        return generate_response(prompt, stream=stream, system_prompt="You are Simha Chat, a helpful general assistant.")

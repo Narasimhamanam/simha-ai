@@ -5,7 +5,7 @@ import API from "../services/api";
 const CHECK_INTERVAL_MS = 30 * 1000;
 const OFFLINE_THRESHOLD = 3;
 
-export default function ConnectionStatus({ theme }) {
+export default function ConnectionStatus() {
   const [status, setStatus] = useState("online");
   const [visible, setVisible] = useState(false);
   const failCountRef = useRef(0);

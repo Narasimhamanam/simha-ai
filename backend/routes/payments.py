@@ -227,12 +227,11 @@ async def cashfree_webhook(
 
     # Handle Payment Success Event
     if event_type in ["PAYMENT_SUCCESS_WEBHOOK", "ORDER_PAID_WEBHOOK"] or payment_data.get("payment_status") == "SUCCESS":
-        # Validate amount
-        amount_val = payment_data.get("payment_amount") or order_data.get("order_amount") or data.get("link_amount_paid")
-        amount = float(amount_val) if amount_val is not None else ASTRA_PASS_AMOUNT_INR
-
-        # Validate currency
-        currency = str(payment_data.get("payment_currency") or order_data.get("order_currency") or "INR").upper()
+        verified = await CashfreeService.check_payment_status(order_id)
+        if not verified.get("success"):
+            raise HTTPException(503, "Provider confirmation pending.")
+        amount = verified.get("amount") or 0
+        currency = verified.get("currency") or ""
 
         provider_payment_id = str(payment_data.get("cf_payment_id") or data.get("cf_payment_id") or "")
         bank_reference = str(payment_data.get("bank_reference") or "")
@@ -254,7 +253,7 @@ async def cashfree_webhook(
         payments_col = get_payments_collection()
         if payments_col is not None:
             await payments_col.update_one(
-                {"$or": [{"order_id": order_id}, {"link_id": order_id}]},
+                {"$or": [{"order_id": order_id}, {"link_id": order_id}], "status": {"$ne": "SUCCESS"}},
                 {"$set": {"status": "FAILED", "raw_response": data, "updated_at": datetime.now(timezone.utc)}},
             )
         return {"status": "ACK", "message": "Payment failure recorded"}

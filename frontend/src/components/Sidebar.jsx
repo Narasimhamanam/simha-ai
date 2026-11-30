@@ -1,7 +1,7 @@
 import {
   MessageSquare, History, FileText, Settings, Plus, Trash2,
   X, Mail, Globe, CalendarDays, LogOut, ChevronRight, Zap,
-  Sparkles, Code2, BookOpen, Crown, Shield, CreditCard
+  Crown, Shield
 } from "lucide-react";
 import { useState } from "react";
 import API from "../services/api";
@@ -19,7 +19,7 @@ const NAV_ITEMS = [
 ];
 
 export default function Sidebar({
-  theme,
+  
   chats,
   setChats,
   activeChatId,
@@ -33,8 +33,8 @@ export default function Sidebar({
   setIsSidebarOpen,
   isPro,
   daysRemaining,
-  selectedAgent,
-  setSelectedAgent,
+  
+  
 }) {
   const [hovered, setHovered] = useState(false);
   const expanded = isSidebarOpen || hovered;
