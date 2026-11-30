@@ -67,6 +67,14 @@ const CAPABILITIES = [
     description: "Paste any documentation or article URL to extract core takeaways, category metadata, and structured key points.",
   },
   {
+    id: "wisdom",
+    title: "Simha Wisdom",
+    icon: BookOpen,
+    color: "#FBBF24",
+    tagline: "Reflection with the Bhagavad Gita",
+    description: "Explore questions about duty, uncertainty, and perspective through chapter-based readings.",
+  },
+  {
     id: "productivity",
     title: "Simha Productivity",
     icon: Rocket,
@@ -184,7 +192,7 @@ export default function LandingPage({ onStartFree, onGetPass, onOpenLegal }) {
         <div className="max-w-6xl mx-auto">
           <div className="text-center max-w-2xl mx-auto mb-14">
             <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight mb-3">
-              One Workspace. Seven Specialized Agents.
+              One Workspace. Eight Agents.
             </h2>
             <p className="text-xs sm:text-sm text-[var(--ink-3)]">
               No generic responses. Every query is dynamically routed to the domain-optimized Simha agent.
