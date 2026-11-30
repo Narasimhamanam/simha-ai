@@ -92,3 +92,28 @@ async def review(identifier: str, data: Review, user=Depends(agent_user)):
         raise HTTPException(409, "Refresh the draft before reviewing it.")
     return {"status": status, "revision": data.revision + 1}
 
+
+class DraftInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    company: str = Field(min_length=2, max_length=200)
+    recipient: str = Field(max_length=254, pattern=r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
+    source: str = Field(max_length=2048, pattern=r"^https?://[^\s]+$")
+    subject: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
+    body: str = Field(min_length=1, max_length=12000)
+
+
+@router.post("/campaigns/{campaign}/drafts", status_code=201)
+async def create_draft(campaign: str, data: DraftInput, user=Depends(agent_user)):
+    db = _get_db()
+    uid = user["uid"]
+    if not await db.agent_campaigns.find_one({"_id": campaign, "userId": uid}):
+        raise HTTPException(404, "Campaign not found.")
+    now = datetime.now(timezone.utc)
+    draft = {
+        **data.model_dump(), "_id": uuid4().hex, "campaign": campaign,
+        "userId": uid, "revision": 0, "status": "Drafted", "createdAt": now,
+        "audit": [{"userId": uid, "action": "drafted", "timestamp": now}],
+    }
+    await db.agent_drafts.insert_one(draft)
+    return draft
+
