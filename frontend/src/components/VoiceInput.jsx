@@ -154,18 +154,18 @@ export default function VoiceInput({ onTranscript, disabled }) {
   const getButtonStyles = () => {
     switch (status) {
       case "listening":
-        return "bg-red-500/20 text-red-400 border border-red-500/40 shadow-lg shadow-red-500/10 animate-pulse";
+        return "bg-error/20 text-error border border-error/40 shadow-lg shadow-error/10 animate-pulse";
       case "processing":
-        return "bg-amber-500/20 text-amber-300 border border-amber-500/40";
+        return "bg-warning/20 text-warning border border-warning/40";
       case "completed":
-        return "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40";
+        return "bg-success/20 text-success border border-success/40";
       case "permission_denied":
       case "error":
-        return "bg-rose-500/20 text-rose-400 border border-rose-500/40";
+        return "bg-error/20 text-error border border-error/40";
       case "unsupported":
-        return "opacity-50 text-[var(--ink-3)] cursor-not-allowed";
+        return "opacity-50 text-[var(--muted)] cursor-not-allowed";
       default:
-        return "text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-white/5";
+        return "text-[var(--muted)] hover:text-[var(--text)] hover:bg-text/5";
     }
   };
 
@@ -208,24 +208,24 @@ export default function VoiceInput({ onTranscript, disabled }) {
 
       {/* Floating status pill for active live feedback */}
       {(status === "listening" || status === "completed" || status === "permission_denied" || interimText) && (
-        <div className="absolute bottom-10 left-1/2 -translate-x-1/2 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium shadow-xl border bg-[var(--surface-1)] border-[var(--edge-subtle)] text-[var(--ink-1)] pointer-events-none z-30 flex items-center gap-2">
+        <div className="absolute bottom-10 left-1/2 -translate-x-1/2 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium shadow-xl border bg-[var(--surface-1)] border-[var(--border)] text-[var(--text)] pointer-events-none z-30 flex items-center gap-2">
           {status === "listening" && (
             <>
-              <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-              <span className="text-red-400 font-semibold">Listening...</span>
-              {interimText && <span className="italic text-[var(--ink-2)] max-w-xs truncate">"{interimText}"</span>}
+              <span className="w-2 h-2 rounded-full bg-error animate-ping" />
+              <span className="text-error font-semibold">Listening...</span>
+              {interimText && <span className="italic text-[var(--text)] max-w-xs truncate">"{interimText}"</span>}
             </>
           )}
           {status === "completed" && (
             <>
-              <Check size={13} className="text-emerald-400" />
-              <span className="text-emerald-400 font-semibold">Voice captured</span>
+              <Check size={13} className="text-success" />
+              <span className="text-success font-semibold">Voice captured</span>
             </>
           )}
           {status === "permission_denied" && (
             <>
-              <AlertCircle size={13} className="text-rose-400" />
-              <span className="text-rose-400">Microphone permission denied</span>
+              <AlertCircle size={13} className="text-error" />
+              <span className="text-error">Microphone permission denied</span>
             </>
           )}
         </div>

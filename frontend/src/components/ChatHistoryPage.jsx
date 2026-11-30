@@ -22,23 +22,23 @@ export default function ChatHistoryPage({ chats, setActiveChatId, setCurrentPage
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden" style={{ background: "var(--void)", color: "var(--ink-1)" }}>
+    <div className="flex-1 flex flex-col h-full overflow-hidden" style={{ background: "var(--bg)", color: "var(--text)" }}>
       
       {/* Header */}
-      <div className="px-6 py-6 border-b border-[var(--edge-subtle)] shrink-0" style={{ background: "var(--glass)" }}>
+      <div className="px-6 py-6 border-b border-[var(--border)] shrink-0" style={{ background: "var(--surface)" }}>
         <div className="max-w-3xl mx-auto">
           <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
-            <History size={20} style={{ color: "var(--mane-gold)" }} /> Conversation Archive
+            <History size={20} style={{ color: "var(--primary)" }} /> Conversation Archive
           </h1>
-          <p className="text-xs mt-1" style={{ color: "var(--ink-3)" }}>
+          <p className="text-xs mt-1" style={{ color: "var(--muted)" }}>
             Browse and resume past AI sessions
           </p>
 
-          <div className="mt-4 flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--edge-subtle)]" style={{ background: "rgba(255,255,255,0.03)" }}>
-            <Search size={14} style={{ color: "var(--ink-3)" }} />
+          <div className="mt-4 flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--border)]" style={{ background: "rgb(var(--text-rgb)/0.03)" }}>
+            <Search size={14} style={{ color: "var(--muted)" }} />
             <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search conversations..."
-              className="flex-1 bg-transparent text-xs outline-none" style={{ color: "var(--ink-1)" }} />
-            {search && <button onClick={() => setSearch("")} className="text-xs" style={{ color: "var(--ink-3)" }}>Clear</button>}
+              className="flex-1 bg-transparent text-xs outline-none" style={{ color: "var(--text)" }} />
+            {search && <button onClick={() => setSearch("")} className="text-xs" style={{ color: "var(--muted)" }}>Clear</button>}
           </div>
         </div>
       </div>
@@ -47,11 +47,11 @@ export default function ChatHistoryPage({ chats, setActiveChatId, setCurrentPage
         <div className="max-w-3xl mx-auto space-y-2">
           {filtered.length === 0 ? (
             <div className="py-16 text-center glass-panel p-8">
-              <div className="w-14 h-14 rounded-2xl bg-[var(--mane-gold-glow)] border border-[rgba(214,168,79,0.2)] flex items-center justify-center mx-auto mb-4" style={{ color: "var(--mane-gold)" }}>
+              <div className="w-14 h-14 rounded-2xl bg-[var(--primary-glow)] border border-[rgb(var(--accent-rgb)/0.2)] flex items-center justify-center mx-auto mb-4" style={{ color: "var(--primary)" }}>
                 <MessageSquare size={22} />
               </div>
               <h3 className="text-sm font-bold">{search ? "No matching conversations" : "No conversations yet"}</h3>
-              <p className="text-xs mt-1" style={{ color: "var(--ink-3)" }}>
+              <p className="text-xs mt-1" style={{ color: "var(--muted)" }}>
                 {search ? "Try a different search term." : "Start a new workspace to begin."}
               </p>
               {!search && (
@@ -72,24 +72,24 @@ export default function ChatHistoryPage({ chats, setActiveChatId, setCurrentPage
                   onClick={() => openChat(chat.id)}
                   className="w-full text-left float-card !rounded-2xl p-4 group flex items-center gap-4"
                 >
-                  <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-[var(--edge-subtle)]" style={{ background: "var(--mane-gold-glow)" }}>
-                    <MessageSquare size={16} style={{ color: "var(--mane-gold)" }} />
+                  <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-[var(--border)]" style={{ background: "var(--primary-glow)" }}>
+                    <MessageSquare size={16} style={{ color: "var(--primary)" }} />
                   </div>
 
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between mb-1">
                       <span className="text-xs font-bold truncate pr-3">{chat.title || "Untitled"}</span>
-                      <span className="text-[10px] font-mono shrink-0 flex items-center gap-1" style={{ color: "var(--ink-3)" }}>
+                      <span className="text-[10px] font-mono shrink-0 flex items-center gap-1" style={{ color: "var(--muted)" }}>
                         <Clock size={10} />{formatDate(chat)}
                       </span>
                     </div>
-                    <p className="text-[11px] truncate leading-relaxed" style={{ color: "var(--ink-3)" }}>{preview}</p>
-                    <span className="text-[10px] font-mono mt-1 inline-block px-1.5 py-0.5 rounded" style={{ background: "rgba(255,255,255,0.04)", color: "var(--ink-3)" }}>
+                    <p className="text-[11px] truncate leading-relaxed" style={{ color: "var(--muted)" }}>{preview}</p>
+                    <span className="text-[10px] font-mono mt-1 inline-block px-1.5 py-0.5 rounded" style={{ background: "rgb(var(--text-rgb)/0.04)", color: "var(--muted)" }}>
                       {msgCount} messages
                     </span>
                   </div>
 
-                  <ArrowRight size={14} style={{ color: "var(--ink-3)" }} className="opacity-0 group-hover:opacity-100 transition shrink-0" />
+                  <ArrowRight size={14} style={{ color: "var(--muted)" }} className="opacity-0 group-hover:opacity-100 transition shrink-0" />
                 </button>
               );
             })

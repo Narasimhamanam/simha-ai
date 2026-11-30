@@ -10,7 +10,7 @@ function ThemeToggle() {
 
   const icon =
     preference === "light" ? (
-      <Sun size={16} style={{ color: "var(--mane-gold)" }} />
+      <Sun size={16} style={{ color: "var(--primary)" }} />
     ) : preference === "system" ? (
       <Monitor size={16} />
     ) : (
@@ -29,8 +29,8 @@ function ThemeToggle() {
       onClick={toggleTheme}
       aria-label="Toggle theme"
       title={label}
-      className="p-1.5 rounded-lg transition duration-150 active:scale-95 hover:bg-white/5"
-      style={{ color: "var(--ink-3)" }}
+      className="p-1.5 rounded-lg transition duration-150 active:scale-95 hover:bg-text/5"
+      style={{ color: "var(--muted)" }}
     >
       {icon}
     </button>
