@@ -22,7 +22,9 @@ jobs:
           npm install --no-save --package-lock=false playwright sharp
           npx playwright install chromium
       - name: Render icons and social preview
-        run: node scripts/brand-assets.mjs
+        run: |
+          node scripts/prepare-fonts.mjs
+          node scripts/brand-assets.mjs
       - run: npm run build
       - run: npm run lint
       - name: Capture gallery
