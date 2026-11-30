@@ -12,7 +12,7 @@ export function Select(props) { return <select {...props} className="ui-field"/>
 export function Switch({checked,onChange,label}) { return <button type="button" role="switch" aria-checked={checked} onClick={()=>onChange(!checked)} className="ui-switch"><i/>{label}</button>; }
 export function Tabs({options,value,onChange,label}) {
   const refs=useRef([]);
-  return <div className="ui-tabs" role="group" aria-label={label}>{options.map(([key,name],i)=><button type="button" key={key} ref={el=>{refs.current[i]=el;}} aria-pressed={key===value} onClick={()=>onChange(key)} onKeyDown={e=>{if(!["ArrowLeft","ArrowRight"].includes(e.key))return;e.preventDefault();const n=(i+(e.key==="ArrowLeft"?-1:1)+options.length)%options.length;refs.current[n].focus();onChange(options[n][0]);}}>{name}</button>)}</div>;
+  return <div className="ui-tabs" role="group" aria-label={label}>{options.map(([key,name],i)=><button type="button" key={key} ref={el=>{refs.current[i]=el;}} data-swatch={["savanna","aurora","dusk"].includes(key)?key:undefined} aria-pressed={key===value} onClick={()=>onChange(key)} onKeyDown={e=>{if(!["ArrowLeft","ArrowRight"].includes(e.key))return;e.preventDefault();const n=(i+(e.key==="ArrowLeft"?-1:1)+options.length)%options.length;refs.current[n].focus();onChange(options[n][0]);}}>{name}</button>)}</div>;
 }
 export function Card({children,...props}) {return <section {...props} className="ui-card">{children}</section>;}
 export function Badge({children}) {return <span className="ui-badge">{children}</span>;}

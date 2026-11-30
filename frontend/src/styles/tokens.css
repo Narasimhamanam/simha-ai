@@ -102,3 +102,7 @@
   --font-xs:12px; --font-sm:13px; --font-label:14px; --font-base:16px; --font-lg:18px; --font-xl:22px; --font-2xl:28px; --font-3xl:36px; --font-4xl:48px;
 }
 [data-mode="light"] {--success:#17674e;--warning:#875200;--error:#a92f2b}
+
+:root{--agent-chat:var(--primary);--agent-code:var(--accent);--agent-study:color-mix(in srgb,var(--primary) 35%,#759bd0);--agent-docs:var(--success);--agent-vision:color-mix(in srgb,var(--accent) 48%,#cc82a4);--agent-research:var(--warning);--agent-productivity:color-mix(in srgb,var(--warning) 54%,#df8039);--agent-wisdom:color-mix(in srgb,var(--accent) 65%,var(--primary))}
+
+:root{--swatch-savanna:#f2b134;--swatch-aurora:#2dd4bf;--swatch-dusk:#8b93ff}
