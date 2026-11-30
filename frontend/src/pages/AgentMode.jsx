@@ -1,66 +1,210 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import API from "../services/api";
 
 const locations = ["Guntur", "Vijayawada", "Amaravati"];
 
+const EMPTY_CALENDAR = {
+  title: "",
+  start: "",
+  end: "",
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata",
+  guests: "",
+  description: "",
+};
+
 export default function AgentMode({ navigate }) {
   const [access, setAccess] = useState("loading");
   const [consented, setConsented] = useState(false);
+  const [resumeMeta, setResumeMeta] = useState(null);
+  const [gmailConnected, setGmailConnected] = useState(false);
+  const [calendarConnected, setCalendarConnected] = useState(false);
+
   const [campaigns, setCampaigns] = useState([]);
   const [selected, setSelected] = useState("");
   const [drafts, setDrafts] = useState([]);
+  const [queue, setQueue] = useState([]);
+
+  const [discovery, setDiscovery] = useState({ configured: true, companies: [], message: "" });
+  const [draftForm, setDraftForm] = useState({
+    company: "",
+    recipient: "",
+    recipientName: "",
+    source: "",
+    subject: "",
+    body: "",
+  });
+
+  const [calendarForm, setCalendarForm] = useState(EMPTY_CALENDAR);
+  const [calendarReview, setCalendarReview] = useState(null);
+  const [calendarResult, setCalendarResult] = useState(null);
+
   const [busy, setBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
+
+  const loadWorkspace = useCallback(async (signal) => {
+    const { data } = await API.get("/api/agent/home", { signal });
+    const [campRes, queueRes] = await Promise.all([
+      API.get("/api/agent/campaigns", { signal }),
+      API.get("/api/agent/queue", { signal }),
+    ]);
+    if (!signal?.aborted) {
+      setConsented(Boolean(data.consented));
+      setResumeMeta(data.resume || null);
+      setGmailConnected(Boolean(data.gmailConnected));
+      setCalendarConnected(Boolean(data.calendarConnected));
+      setCampaigns(campRes.data || []);
+      setQueue(queueRes.data || []);
+      setAccess("available");
+    }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    API.get("/api/agent/home", { signal: controller.signal }).then(async ({ data }) => {
-      const response = await API.get("/api/agent/campaigns", { signal: controller.signal });
-      if (!controller.signal.aborted) {
-        setConsented(data.consented);
-        setCampaigns(response.data);
-        setAccess("available");
-      }
-    }).catch(err => {
-      if (!controller.signal.aborted) setAccess(err?.response?.data?.detail?.code === "PLAN_REQUIRED" ? "locked" : "error");
-    });
-    return () => controller.abort();
-  }, []);
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    const state = params.get("state");
+    const oauthKind = params.get("oauth");
 
-  async function run(operation) {
+    (async () => {
+      try {
+        if (code && state && (oauthKind === "gmail" || oauthKind === "calendar")) {
+          const endpoint = oauthKind === "gmail" ? "/api/agent/gmail/callback" : "/api/agent/calendar/callback";
+          await API.post(endpoint, { code, state }, { signal: controller.signal });
+          window.history.replaceState({}, "", window.location.pathname);
+          setStatusMsg(`${oauthKind === "gmail" ? "Gmail" : "Google Calendar"} connected.`);
+        }
+        await loadWorkspace(controller.signal);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setAccess(err?.response?.data?.detail?.code === "PLAN_REQUIRED" ? "locked" : "error");
+        }
+      }
+    })();
+
+    return () => controller.abort();
+  }, [loadWorkspace]);
+
+  async function run(operation, successText = "") {
     setBusy(true);
     setError("");
+    setStatusMsg("");
     try {
       await operation();
-    } catch {
-      setError("Agent Mode could not complete this action. Please retry.");
+      if (successText) setStatusMsg(successText);
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      const msg = typeof detail === "string" ? detail : detail?.message || "Agent Mode could not complete this action. Please retry.";
+      setError(msg);
     } finally {
       setBusy(false);
     }
   }
 
+  function handleResumeUpload(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    run(async () => {
+      const { data } = await API.post("/api/agent/resume", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setResumeMeta(data);
+    }, "Résumé uploaded and text extracted.");
+  }
+
+  function handleResumeDelete() {
+    run(async () => {
+      await API.delete("/api/agent/resume");
+      setResumeMeta(null);
+    }, "Résumé deleted.");
+  }
+
   function campaignSubmit(event) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const formEl = event.currentTarget;
+    const form = new FormData(formEl);
     run(async () => {
       const { data } = await API.post("/api/agent/campaigns", {
-        ...Object.fromEntries(form), locations: form.getAll("locations"),
+        ...Object.fromEntries(form),
+        locations: form.getAll("locations"),
       });
-      setCampaigns(items => [data, ...items]);
+      setCampaigns((items) => [data, ...items]);
       setDrafts([]);
       setSelected(data._id);
+      formEl.reset();
+    }, "Campaign created.");
+  }
+
+  async function selectCampaign(campaignId) {
+    run(async () => {
+      const [draftsRes, queueRes] = await Promise.all([
+        API.get(`/api/agent/campaigns/${campaignId}/drafts`),
+        API.get(`/api/agent/queue?campaign=${encodeURIComponent(campaignId)}`),
+      ]);
+      setDrafts(draftsRes.data || []);
+      setQueue(queueRes.data || []);
+      setSelected(campaignId);
     });
+  }
+
+  function handleDiscoverCompanies() {
+    const active = campaigns.find((c) => c._id === selected);
+    if (!active) return;
+    run(async () => {
+      const { data } = await API.get("/api/agent/companies", {
+        params: {
+          role: active.role,
+          goal: active.goal,
+          locations: (active.locations || []).join(","),
+        },
+      });
+      setDiscovery(data);
+    });
+  }
+
+  function handleGenerateDraft() {
+    if (!selected || !draftForm.company.trim()) {
+      setError("Enter a company name first.");
+      return;
+    }
+    run(async () => {
+      const { data } = await API.post(`/api/agent/campaigns/${selected}/generate-draft`, {
+        company: draftForm.company,
+        companyUrl: draftForm.source,
+        recipientName: draftForm.recipientName,
+        recipientEmail: draftForm.recipient,
+      });
+      setDraftForm((prev) => ({
+        ...prev,
+        subject: data.subject || prev.subject,
+        body: data.body || prev.body,
+      }));
+    }, "Draft generated from résumé and company details.");
   }
 
   function draftSubmit(event) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const values = Object.fromEntries(new FormData(form));
     run(async () => {
-      const { data } = await API.post("/api/agent/campaigns/" + selected + "/drafts", values);
-      setDrafts(items => [...items, data]);
-      form.reset();
-    });
+      const { data } = await API.post(`/api/agent/campaigns/${selected}/drafts`, {
+        company: draftForm.company,
+        recipient: draftForm.recipient,
+        source: draftForm.source,
+        subject: draftForm.subject,
+        body: draftForm.body,
+      });
+      setDrafts((items) => [...items, data]);
+      setDraftForm({ company: "", recipient: "", recipientName: "", source: "", subject: "", body: "" });
+    }, "Draft saved (verify recipient before approval).");
+  }
+
+  function handleVerifyRecipient(draftId) {
+    run(async () => {
+      await API.post(`/api/agent/drafts/${draftId}/verify-recipient`);
+      setDrafts((items) => items.map((d) => (d._id === draftId ? { ...d, recipientVerified: true } : d)));
+    }, "Recipient verified.");
   }
 
   function review(event, draft) {
@@ -68,77 +212,667 @@ export default function AgentMode({ navigate }) {
     const values = Object.fromEntries(new FormData(event.currentTarget));
     const action = event.nativeEvent.submitter.value;
     run(async () => {
-      const { data } = await API.post("/api/agent/drafts/" + draft._id + "/review", {
-        ...values, action, revision: draft.revision,
+      const { data } = await API.post(`/api/agent/drafts/${draft._id}/review`, {
+        recipient: values.recipient,
+        subject: values.subject,
+        body: values.body,
+        action,
+        revision: draft.revision,
       });
-      setDrafts(items => items.map(item => item._id === draft._id ? { ...item, ...values, ...data } : item));
+      setDrafts((items) =>
+        items.map((item) =>
+          item._id === draft._id
+            ? {
+                ...item,
+                recipient: data.recipient ?? values.recipient,
+                subject: values.subject,
+                body: values.body,
+                status: data.status,
+                revision: data.revision,
+                recipientVerified: data.recipientVerified ?? item.recipientVerified,
+              }
+            : item
+        )
+      );
+    }, action === "approve" ? "Draft approved." : action === "edit" ? "Edits saved (reapproval required before sending)." : "Draft skipped.");
+  }
+
+  function handleSendDraft(draftId) {
+    run(async () => {
+      const { data } = await API.post(`/api/agent/drafts/${draftId}/send`);
+      const [draftsRes, queueRes] = await Promise.all([
+        API.get(`/api/agent/campaigns/${selected}/drafts`),
+        API.get(`/api/agent/queue?campaign=${encodeURIComponent(selected)}`),
+      ]);
+      setDrafts(draftsRes.data || []);
+      setQueue(queueRes.data || []);
+      setStatusMsg(
+        data.status === "sent"
+          ? "Message delivered via Gmail."
+          : data.status === "review"
+          ? "Delivery outcome uncertain — flagged for manual review to prevent duplicates."
+          : `Queue status: ${data.status}`
+      );
     });
   }
 
-  return <main className="flex-1 overflow-auto bg-[var(--bg)] text-[var(--text)] p-5">
-    <div className="mx-auto max-w-3xl space-y-5">
-      <button className="btn-ghost" onClick={() => navigate("chat")}>Back to chat</button>
-      <h1 className="text-3xl font-semibold">Agent Mode</h1>
-      {access === "loading" && <p role="status">Checking Pro access.</p>}
-      {access === "error" && <p role="alert">Could not check Pro access. Reopen Agent Mode to retry.</p>}
-      {access === "locked" && <button className="btn-primary" onClick={() => navigate("pricing")}>Upgrade to Simha Pro</button>}
-      {error && <p role="alert">{error}</p>}
-      {access === "available" && <>
-        <nav className="flex flex-wrap gap-3" aria-label="Agent tools">
-          {[["email", "Email drafting"], ["calendar", "Calendar drafting"], ["url", "URL summarizer"]].map(([page, label]) =>
-            <button className="btn-ghost" key={page} onClick={() => navigate(page)}>{label}</button>)}
-        </nav>
-        <h2 className="text-xl font-semibold">Job and internship outreach</h2>
-        {!consented ? <>
-          <p>Review each draft and its recipient before approving. Approval in this preview saves the draft for review.</p>
-          <button className="btn-primary" disabled={busy} onClick={() => run(async () => {
-            await API.post("/api/agent/consent");
-            setConsented(true);
-          })}>Accept and continue</button>
-        </> : <>
-          <form className="grid gap-3" onSubmit={campaignSubmit}>
-            <label>Goal <select name="goal"><option>Internship</option><option>Job</option></select></label>
-            <label>Role <input name="role" required minLength={2} maxLength={120} /></label>
-            <fieldset><legend>Locations</legend>{locations.map(city => <label className="mr-4" key={city}>
-              <input name="locations" type="checkbox" value={city} /> {city}
-            </label>)}</fieldset>
-            <label>Stipend <select name="stipend"><option>Any</option><option>Paid only</option><option>Unpaid OK</option></select></label>
-            <label>Notes <textarea name="instructions" maxLength={1000} /></label>
-            <button className="btn-primary" disabled={busy}>Create campaign</button>
-          </form>
-          {!campaigns.length && <p>No campaigns yet.</p>}
-          {campaigns.map(item => <button key={item._id} className="btn-ghost" disabled={busy}
-            aria-pressed={selected === item._id} onClick={() => run(async () => {
-              const { data } = await API.get("/api/agent/campaigns/" + item._id + "/drafts");
-              setDrafts(data);
-              setSelected(item._id);
-            })}>{item.role}</button>)}
-          {selected && <section className="space-y-4">
-            <h3 className="text-lg font-semibold">Draft review</h3>
-            <form className="grid gap-2" onSubmit={draftSubmit}>
-              <label>Company <input name="company" required minLength={2} maxLength={200} /></label>
-              <label>Recipient <input name="recipient" type="email" required maxLength={254} /></label>
-              <label>Public source URL <input name="source" type="url" required maxLength={2048} /></label>
-              <label>Subject <input name="subject" required maxLength={200} /></label>
-              <label>Body <textarea name="body" required maxLength={12000} /></label>
-              <button className="btn-primary" disabled={busy}>Save draft</button>
-            </form>
-            {!drafts.length && <p>No drafts in this campaign.</p>}
-            {drafts.map(draft => <form className="grid gap-2 rounded-xl border p-4" key={draft._id} onSubmit={event => review(event, draft)}>
-              <p>{draft.company} � {draft.recipient} � {draft.status}</p>
-              <a href={draft.source} target="_blank" rel="noreferrer">Recipient source</a>
-              <label>Subject <input name="subject" defaultValue={draft.subject} required maxLength={200} readOnly={draft.status !== "Drafted"} /></label>
-              <label>Body <textarea name="body" defaultValue={draft.body} required maxLength={12000} readOnly={draft.status !== "Drafted"} /></label>
-              {draft.status === "Drafted" && <div className="flex flex-wrap gap-2">
-                <button disabled={busy} value="edit">Save edits</button>
-                <button disabled={busy} value="approve">Approve draft</button>
-                <button disabled={busy} value="skip">Skip</button>
-              </div>}
-            </form>)}
-          </section>}
-        </>}
-      </>}
-    </div>
-  </main>;
-}
+  function handleConnectOAuth(kind) {
+    run(async () => {
+      const { data } = await API.post(`/api/agent/${kind}/connect`);
+      if (data.authUrl) window.location.assign(data.authUrl);
+    });
+  }
 
+  function handleDisconnectOAuth(kind) {
+    run(async () => {
+      await API.post(`/api/agent/${kind}/disconnect`);
+      if (kind === "gmail") setGmailConnected(false);
+      else setCalendarConnected(false);
+    }, `${kind === "gmail" ? "Gmail" : "Google Calendar"} disconnected.`);
+  }
+
+  function handleResolveQueue(itemId, resolution) {
+    run(async () => {
+      await API.post(`/api/agent/queue/${itemId}/resolve`, { resolution });
+      const { data } = await API.get(`/api/agent/queue?campaign=${encodeURIComponent(selected)}`);
+      setQueue(data || []);
+    }, `Queue item marked as ${resolution}.`);
+  }
+
+  function handleRetryQueue(itemId) {
+    run(async () => {
+      await API.post(`/api/agent/queue/${itemId}/retry`);
+      const { data } = await API.get(`/api/agent/queue?campaign=${encodeURIComponent(selected)}`);
+      setQueue(data || []);
+    });
+  }
+
+  function handleCalendarPrepare(event) {
+    event.preventDefault();
+    const guests = calendarForm.guests
+      .split(",")
+      .map((g) => g.trim())
+      .filter(Boolean);
+    setCalendarResult(null);
+    setCalendarReview({
+      title: calendarForm.title.trim(),
+      start: calendarForm.start,
+      end: calendarForm.end,
+      timezone: calendarForm.timezone.trim(),
+      guests,
+      description: calendarForm.description.trim(),
+      requestId: crypto.randomUUID().replaceAll("-", ""),
+    });
+  }
+
+  function handleCalendarConfirm() {
+    if (!calendarReview) return;
+    run(async () => {
+      const { data } = await API.post("/api/agent/calendar/events", {
+        ...calendarReview,
+        reviewed: true,
+      });
+      setCalendarResult(data);
+      if (data.created) {
+        setCalendarReview(null);
+        setCalendarForm(EMPTY_CALENDAR);
+      }
+    }, "Calendar event created.");
+  }
+
+  const activeCampaign = campaigns.find((c) => c._id === selected);
+
+  return (
+    <main className="flex-1 overflow-auto bg-[var(--bg)] text-[var(--text)] p-5">
+      <div className="mx-auto max-w-4xl space-y-6">
+        <div className="flex items-center justify-between">
+          <button className="btn-ghost" onClick={() => navigate("chat")}>
+            Back to chat
+          </button>
+          <span className="text-xs text-[var(--muted)]">Pro Agent Workspace</span>
+        </div>
+
+        <h1 className="text-3xl font-semibold">Agent Mode</h1>
+
+        {access === "loading" && <p role="status">Checking Pro access.</p>}
+        {access === "error" && (
+          <p role="alert">Could not check Pro access. Reopen Agent Mode to retry.</p>
+        )}
+        {access === "locked" && (
+          <section className="rounded-2xl border border-[var(--border)] p-6 space-y-3">
+            <h2 className="text-xl font-semibold">Simha Pro Required</h2>
+            <p className="text-sm text-[var(--muted)]">
+              Agent Mode includes résumé-grounded outreach, company discovery, Gmail sending queue, and Calendar scheduling.
+            </p>
+            <button className="btn-primary" onClick={() => navigate("pricing")}>
+              Upgrade to Simha Pro
+            </button>
+          </section>
+        )}
+
+        {error && (
+          <p role="alert" className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-400">
+            {error}
+          </p>
+        )}
+        {statusMsg && (
+          <p role="status" className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm text-emerald-400">
+            {statusMsg}
+          </p>
+        )}
+
+        {access === "available" && (
+          <>
+            <nav className="flex flex-wrap gap-3" aria-label="Agent tools">
+              {[
+                ["email", "Email drafting"],
+                ["calendar", "Calendar drafting"],
+                ["url", "URL summarizer"],
+              ].map(([page, label]) => (
+                <button className="btn-ghost" key={page} onClick={() => navigate(page)}>
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            {!consented ? (
+              <section className="rounded-2xl border border-[var(--border)] p-5 space-y-3">
+                <h2 className="text-xl font-semibold">Job and internship outreach consent</h2>
+                <p className="text-sm text-[var(--muted)]">
+                  Every recipient must come from a verified public source, and every message requires your explicit approval before queuing or sending.
+                </p>
+                <button
+                  className="btn-primary"
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      await API.post("/api/agent/consent");
+                      setConsented(true);
+                    }, "Consent saved.")
+                  }
+                >
+                  Accept and continue
+                </button>
+              </section>
+            ) : (
+              <>
+                {/* 1. Connections & Résumé */}
+                <section className="grid gap-4 md:grid-cols-2">
+                  <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
+                    <h2 className="text-lg font-semibold">Résumé (PDF, DOCX, TXT · max 5 MB)</h2>
+                    {resumeMeta ? (
+                      <div className="space-y-2 text-sm">
+                        <p>
+                          <strong>{resumeMeta.fileName}</strong> ({resumeMeta.format?.toUpperCase()} ·{" "}
+                          {Math.round((resumeMeta.fileSize || 0) / 1024)} KB · {resumeMeta.extractedLength} chars extracted)
+                        </p>
+                        <div className="flex gap-2">
+                          <label className="btn-ghost cursor-pointer">
+                            Replace résumé
+                            <input type="file" hidden accept=".pdf,.docx,.txt" onChange={handleResumeUpload} disabled={busy} />
+                          </label>
+                          <button className="btn-ghost text-red-400" disabled={busy} onClick={handleResumeDelete}>
+                            Delete résumé
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <label className="btn-primary inline-block cursor-pointer">
+                        Upload résumé
+                        <input type="file" hidden accept=".pdf,.docx,.txt" onChange={handleResumeUpload} disabled={busy} />
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
+                    <h2 className="text-lg font-semibold">Google Connections</h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                      <span>Gmail (send scope only): {gmailConnected ? "Connected" : "Not connected"}</span>
+                      {gmailConnected ? (
+                        <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("gmail")}>
+                          Disconnect Gmail
+                        </button>
+                      ) : (
+                        <button className="btn-primary" disabled={busy} onClick={() => handleConnectOAuth("gmail")}>
+                          Connect Gmail
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                      <span>Calendar (events scope): {calendarConnected ? "Connected" : "Not connected"}</span>
+                      {calendarConnected ? (
+                        <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("calendar")}>
+                          Disconnect Calendar
+                        </button>
+                      ) : (
+                        <button className="btn-primary" disabled={busy} onClick={() => handleConnectOAuth("calendar")}>
+                          Connect Calendar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </section>
+
+                {/* 2. Campaign Creation */}
+                <section className="rounded-2xl border border-[var(--border)] p-4 space-y-4">
+                  <h2 className="text-xl font-semibold">Outreach campaigns</h2>
+                  <form className="grid gap-3" onSubmit={campaignSubmit}>
+                    <label>
+                      Goal{" "}
+                      <select name="goal" className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
+                        <option>Internship</option>
+                        <option>Job</option>
+                      </select>
+                    </label>
+                    <label>
+                      Role{" "}
+                      <input name="role" required minLength={2} maxLength={120} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
+                    </label>
+                    <fieldset>
+                      <legend className="text-sm font-medium">Locations</legend>
+                      {locations.map((city) => (
+                        <label className="mr-4 text-sm" key={city}>
+                          <input name="locations" type="checkbox" value={city} /> {city}
+                        </label>
+                      ))}
+                    </fieldset>
+                    <label>
+                      Stipend{" "}
+                      <select name="stipend" className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
+                        <option>Any</option>
+                        <option>Paid only</option>
+                        <option>Unpaid OK</option>
+                      </select>
+                    </label>
+                    <label>
+                      Notes{" "}
+                      <textarea name="instructions" maxLength={1000} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
+                    </label>
+                    <button className="btn-primary w-fit" disabled={busy}>
+                      Create campaign
+                    </button>
+                  </form>
+
+                  <div className="flex flex-wrap gap-2">
+                    {!campaigns.length && <p className="text-sm text-[var(--muted)]">No campaigns yet.</p>}
+                    {campaigns.map((item) => (
+                      <button
+                        key={item._id}
+                        className={selected === item._id ? "btn-primary" : "btn-ghost"}
+                        disabled={busy}
+                        aria-pressed={selected === item._id}
+                        onClick={() => selectCampaign(item._id)}
+                      >
+                        {item.role} ({item.goal})
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
+                {/* 3. Company Discovery & Draft Composer */}
+                {selected && activeCampaign && (
+                  <section className="rounded-2xl border border-[var(--border)] p-4 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-lg font-semibold">
+                        Company discovery &amp; drafts · {activeCampaign.role}
+                      </h3>
+                      <button className="btn-ghost" disabled={busy} onClick={handleDiscoverCompanies}>
+                        Discover companies
+                      </button>
+                    </div>
+
+                    {discovery.message && (
+                      <p className="text-xs text-[var(--muted)]">{discovery.message}</p>
+                    )}
+                    {discovery.companies?.length > 0 && (
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {discovery.companies.map((c, idx) => (
+                          <div key={idx} className="rounded-xl border border-[var(--border)] p-3 text-xs space-y-1">
+                            <p className="font-semibold">{c.name}</p>
+                            <p className="text-[var(--muted)] line-clamp-2">{c.snippet}</p>
+                            <div className="flex items-center justify-between pt-1">
+                              <a href={c.provenanceUrl || c.url} target="_blank" rel="noreferrer" className="underline">
+                                Source ({c.source})
+                              </a>
+                              <button
+                                type="button"
+                                className="btn-ghost !py-1 !px-2"
+                                onClick={() =>
+                                  setDraftForm((prev) => ({
+                                    ...prev,
+                                    company: c.name,
+                                    source: c.provenanceUrl || c.url,
+                                  }))
+                                }
+                              >
+                                Use company
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <form className="grid gap-2" onSubmit={draftSubmit}>
+                      <label>
+                        Company{" "}
+                        <input
+                          required
+                          minLength={2}
+                          maxLength={200}
+                          value={draftForm.company}
+                          onChange={(e) => setDraftForm({ ...draftForm, company: e.target.value })}
+                          className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                        />
+                      </label>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <label>
+                          Recipient email (from verified source){" "}
+                          <input
+                            type="email"
+                            required
+                            maxLength={254}
+                            value={draftForm.recipient}
+                            onChange={(e) => setDraftForm({ ...draftForm, recipient: e.target.value })}
+                            className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                          />
+                        </label>
+                        <label>
+                          Recipient name (optional){" "}
+                          <input
+                            maxLength={200}
+                            value={draftForm.recipientName}
+                            onChange={(e) => setDraftForm({ ...draftForm, recipientName: e.target.value })}
+                            className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                          />
+                        </label>
+                      </div>
+                      <label>
+                        Public source URL{" "}
+                        <input
+                          type="url"
+                          required
+                          maxLength={2048}
+                          value={draftForm.source}
+                          onChange={(e) => setDraftForm({ ...draftForm, source: e.target.value })}
+                          className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                        />
+                      </label>
+                      <div className="flex gap-2">
+                        <button type="button" className="btn-ghost" disabled={busy || !resumeMeta} onClick={handleGenerateDraft}>
+                          {resumeMeta ? "Generate draft from résumé" : "Upload résumé to enable AI drafting"}
+                        </button>
+                      </div>
+                      <label>
+                        Subject{" "}
+                        <input
+                          required
+                          maxLength={200}
+                          value={draftForm.subject}
+                          onChange={(e) => setDraftForm({ ...draftForm, subject: e.target.value })}
+                          className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                        />
+                      </label>
+                      <label>
+                        Body{" "}
+                        <textarea
+                          required
+                          rows={5}
+                          maxLength={12000}
+                          value={draftForm.body}
+                          onChange={(e) => setDraftForm({ ...draftForm, body: e.target.value })}
+                          className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                        />
+                      </label>
+                      <button className="btn-primary w-fit" disabled={busy}>
+                        Save draft
+                      </button>
+                    </form>
+
+                    {/* Draft review list */}
+                    <div className="space-y-3">
+                      <h4 className="font-semibold">Draft review</h4>
+                      {!drafts.length && <p className="text-sm text-[var(--muted)]">No drafts in this campaign.</p>}
+                      {drafts.map((draft) => (
+                        <form
+                          className="grid gap-2 rounded-xl border border-[var(--border)] p-4"
+                          key={`${draft._id}-${draft.revision}`}
+                          onSubmit={(event) => review(event, draft)}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                            <span>
+                              <strong>{draft.company}</strong> · {draft.status} · rev {draft.revision}
+                            </span>
+                            <a href={draft.source} target="_blank" rel="noreferrer" className="underline text-xs">
+                              Public provenance
+                            </a>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span>
+                              Recipient status:{" "}
+                              <strong>{draft.recipientVerified ? "Verified" : "Unverified (cannot send)"}</strong>
+                            </span>
+                            {!draft.recipientVerified && (draft.status === "Drafted" || draft.status === "Approved") && (
+                              <button
+                                type="button"
+                                className="btn-ghost !py-1 !px-2"
+                                disabled={busy}
+                                onClick={() => handleVerifyRecipient(draft._id)}
+                              >
+                                Mark recipient verified
+                              </button>
+                            )}
+                          </div>
+
+                          <label className="text-xs">
+                            Recipient
+                            <input
+                              name="recipient"
+                              type="email"
+                              defaultValue={draft.recipient}
+                              required
+                              maxLength={254}
+                              readOnly={draft.status === "Sent" || draft.status === "Skipped"}
+                              className="mt-1 w-full rounded border border-[var(--border)] bg-transparent p-2 text-sm"
+                            />
+                          </label>
+                          <label className="text-xs">
+                            Subject
+                            <input
+                              name="subject"
+                              defaultValue={draft.subject}
+                              required
+                              maxLength={200}
+                              readOnly={draft.status === "Sent" || draft.status === "Skipped"}
+                              className="mt-1 w-full rounded border border-[var(--border)] bg-transparent p-2 text-sm"
+                            />
+                          </label>
+                          <label className="text-xs">
+                            Body
+                            <textarea
+                              name="body"
+                              rows={4}
+                              defaultValue={draft.body}
+                              required
+                              maxLength={12000}
+                              readOnly={draft.status === "Sent" || draft.status === "Skipped"}
+                              className="mt-1 w-full rounded border border-[var(--border)] bg-transparent p-2 text-sm"
+                            />
+                          </label>
+
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {(draft.status === "Drafted" || draft.status === "Approved") && (
+                              <button className="btn-ghost" disabled={busy} value="edit">
+                                {draft.status === "Approved" ? "Save edits (requires reapproval)" : "Save edits"}
+                              </button>
+                            )}
+                            {draft.status === "Drafted" && (
+                              <>
+                                <button
+                                  className="btn-primary"
+                                  disabled={busy || !draft.recipientVerified}
+                                  value="approve"
+                                  title={!draft.recipientVerified ? "Verify recipient first" : undefined}
+                                >
+                                  Approve final message
+                                </button>
+                                <button className="btn-ghost" disabled={busy} value="skip">
+                                  Skip
+                                </button>
+                              </>
+                            )}
+                            {draft.status === "Approved" && (
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                disabled={busy || !gmailConnected || !draft.recipientVerified}
+                                onClick={() => handleSendDraft(draft._id)}
+                              >
+                                {gmailConnected ? "Queue & send via Gmail" : "Connect Gmail to send"}
+                              </button>
+                            )}
+                          </div>
+                        </form>
+                      ))}
+                    </div>
+
+                    {/* Sending queue */}
+                    <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                      <h4 className="font-semibold">Durable sending queue</h4>
+                      {!queue.length && <p className="text-xs text-[var(--muted)]">No queued or sent messages yet.</p>}
+                      {queue.map((item) => (
+                        <div key={item.id} className="rounded-xl border border-[var(--border)] p-3 text-xs space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              <strong>{item.recipient}</strong> · {item.subject}
+                            </span>
+                            <span className="font-mono uppercase">{item.status} (attempts: {item.attempts})</span>
+                          </div>
+                          {item.lastError && <p className="text-red-400">{item.lastError}</p>}
+                          {item.providerMessageId && <p className="text-[var(--muted)]">Gmail ID: {item.providerMessageId}</p>}
+                          {item.status === "review" && (
+                            <div className="flex gap-2 pt-1">
+                              <button className="btn-ghost" disabled={busy} onClick={() => handleResolveQueue(item.id, "sent")}>
+                                Confirm sent
+                              </button>
+                              <button className="btn-ghost" disabled={busy} onClick={() => handleResolveQueue(item.id, "failed")}>
+                                Confirm not sent
+                              </button>
+                            </div>
+                          )}
+                          {(item.status === "queued" || item.status === "failed") && (
+                            <button className="btn-ghost" disabled={busy} onClick={() => handleRetryQueue(item.id)}>
+                              Retry send
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* 4. Calendar Event Creation with Mandatory Review */}
+                <section className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
+                  <h2 className="text-xl font-semibold">Schedule interview / follow-up (Google Calendar)</h2>
+                  <form className="grid gap-2 sm:grid-cols-2" onSubmit={handleCalendarPrepare}>
+                    <label className="sm:col-span-2">
+                      Title{" "}
+                      <input
+                        required
+                        value={calendarForm.title}
+                        onChange={(e) => setCalendarForm({ ...calendarForm, title: e.target.value })}
+                        className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                      />
+                    </label>
+                    <label>
+                      Start (ISO local){" "}
+                      <input
+                        type="datetime-local"
+                        required
+                        value={calendarForm.start}
+                        onChange={(e) => setCalendarForm({ ...calendarForm, start: e.target.value })}
+                        className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                      />
+                    </label>
+                    <label>
+                      End (ISO local){" "}
+                      <input
+                        type="datetime-local"
+                        required
+                        value={calendarForm.end}
+                        onChange={(e) => setCalendarForm({ ...calendarForm, end: e.target.value })}
+                        className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                      />
+                    </label>
+                    <label>
+                      Timezone{" "}
+                      <input
+                        required
+                        value={calendarForm.timezone}
+                        onChange={(e) => setCalendarForm({ ...calendarForm, timezone: e.target.value })}
+                        className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                      />
+                    </label>
+                    <label>
+                      Guests (comma-separated emails){" "}
+                      <input
+                        value={calendarForm.guests}
+                        onChange={(e) => setCalendarForm({ ...calendarForm, guests: e.target.value })}
+                        className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                      />
+                    </label>
+                    <label className="sm:col-span-2">
+                      Description{" "}
+                      <textarea
+                        rows={2}
+                        value={calendarForm.description}
+                        onChange={(e) => setCalendarForm({ ...calendarForm, description: e.target.value })}
+                        className="w-full rounded border border-[var(--border)] bg-transparent p-2"
+                      />
+                    </label>
+                    <button className="btn-ghost w-fit" disabled={busy}>
+                      Review event details
+                    </button>
+                  </form>
+
+                  {calendarReview && (
+                    <div className="rounded-xl border border-[var(--primary)] p-3 text-sm space-y-2">
+                      <p className="font-semibold">Review event before creating</p>
+                      <p>Title: {calendarReview.title}</p>
+                      <p>
+                        When: {calendarReview.start} to {calendarReview.end} ({calendarReview.timezone})
+                      </p>
+                      <p>Guests: {calendarReview.guests.length ? calendarReview.guests.join(", ") : "None"}</p>
+                      <div className="flex gap-2">
+                        <button
+                          className="btn-primary"
+                          disabled={busy || !calendarConnected}
+                          onClick={handleCalendarConfirm}
+                        >
+                          {calendarConnected ? "Confirm & create event" : "Connect Google Calendar first"}
+                        </button>
+                        <button className="btn-ghost" disabled={busy} onClick={() => setCalendarReview(null)}>
+                          Edit
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {calendarResult?.htmlLink && (
+                    <p className="text-sm">
+                      Event created:{" "}
+                      <a href={calendarResult.htmlLink} target="_blank" rel="noreferrer" className="underline">
+                        Open in Google Calendar
+                      </a>
+                    </p>
+                  )}
+                </section>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </main>
+  );
+}

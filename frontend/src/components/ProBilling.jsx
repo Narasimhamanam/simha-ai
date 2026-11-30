@@ -25,11 +25,11 @@ const money = paise => new Intl.NumberFormat("en-IN", {
   style: "currency", currency: "INR", maximumFractionDigits: 2,
 }).format(paise / 100);
 
-export default function ProBilling({ user, onLegal }) {
-  return <BillingAccount key={user?.uid || user?.email || "anonymous"} user={user} onLegal={onLegal} />;
+export default function ProBilling({ user, onLegal, onPaymentSuccess }) {
+  return <BillingAccount key={user?.uid || user?.email || "anonymous"} user={user} onLegal={onLegal} onPaymentSuccess={onPaymentSuccess} />;
 }
 
-function BillingAccount({ user, onLegal }) {
+function BillingAccount({ user, onLegal, onPaymentSuccess }) {
   const [bill, setBill] = useState(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -72,6 +72,7 @@ function BillingAccount({ user, onLegal }) {
           try {
             const verify = await API.post("/api/payments/verify", result);
             setMessage(verify.data.status === "captured" ? "Payment confirmed." : "Payment processing. Refresh billing to check its status.");
+            if (verify.data.status === "captured") onPaymentSuccess?.();
           } catch {
             setMessage("Confirmation is pending. Check billing before paying again.");
           } finally {
@@ -93,7 +94,7 @@ function BillingAccount({ user, onLegal }) {
       failed ? <p role="alert">Billing is unavailable. <button onClick={() => refresh()}>Retry</button></p> :
       !bill ? <p role="status">Loading billing.</p> : <>
         <p>Current plan <strong>{bill.plan === "pro" ? "Pro" : "Free"}</strong>
-          {bill.expires && <> � Expires {new Date(bill.expires).toLocaleDateString("en-IN")}</>}</p>
+          {bill.expires && <> · Expires {new Date(bill.expires).toLocaleDateString("en-IN")}</>}</p>
         <div className="pro-options">{Object.entries(bill.plans).map(([key, plan]) =>
           <div key={key}><h3>{plan.name}</h3><p>{money(plan.amount)} for {plan.days} days</p>
             <button disabled={busy || bill.plan === "pro"} onClick={() => buy(key)}>Choose {plan.name}</button></div>)}</div>
@@ -101,7 +102,7 @@ function BillingAccount({ user, onLegal }) {
           <button key={key} onClick={() => onLegal(key)}>{label}</button>)}</nav>
         <h3>Payment history</h3>
         {bill.payments.length ? <ul>{bill.payments.map(p =>
-          <li key={p._id}>{money(p.amount)} � {p.status} � Receipt {p.receipt}</li>)}</ul> : <p>No payments yet.</p>}
+          <li key={p._id}>{money(p.amount)} · {p.status} · Receipt {p.receipt}</li>)}</ul> : <p>No payments yet.</p>}
         <button onClick={() => refresh()}>Refresh billing</button>
       </>}
     <p role="status">{message}</p>

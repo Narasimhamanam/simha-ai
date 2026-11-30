@@ -8,7 +8,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from database import _get_db
+from database import _get_db, get_users_collection
 from security.auth import get_current_user
 from services.payment.razorpay import matches_capture, valid_signature
 
@@ -24,10 +24,34 @@ def orders():
 
 
 def credentials():
+    """Return Test Mode credentials only.  Rejects live keys."""
     key = os.getenv("RAZORPAY_KEY_ID", "")
     secret = os.getenv("RAZORPAY_KEY_SECRET")
     if not key.startswith("rzp_test_") or not secret:
         raise HTTPException(503, "Razorpay Test Mode is not configured.")
+    return key, secret
+
+
+def live_credentials():
+    """Return Live Mode credentials.  Fail-closed: rejects test keys and missing values.
+
+    This function is NOT called by any route yet — it exists solely as the
+    production-mode hook.  Live billing must be explicitly enabled by:
+      1. Setting RAZORPAY_KEY_ID to a rzp_live_* key
+      2. Setting RAZORPAY_KEY_SECRET to the corresponding live secret
+      3. Setting RAZORPAY_WEBHOOK_SECRET to the live webhook secret
+      4. Setting RAZORPAY_LIVE_MODE=true
+    Until RAZORPAY_LIVE_MODE=true, all checkout routes use test credentials.
+    """
+    if os.getenv("RAZORPAY_LIVE_MODE", "").lower() != "true":
+        raise HTTPException(503, "Live billing is not enabled.")
+    key = os.getenv("RAZORPAY_KEY_ID", "")
+    secret = os.getenv("RAZORPAY_KEY_SECRET")
+    if not key.startswith("rzp_live_") or not secret:
+        raise HTTPException(503, "Live Razorpay credentials are not configured.")
+    webhook_secret = os.getenv("RAZORPAY_WEBHOOK_SECRET")
+    if not webhook_secret:
+        raise HTTPException(503, "Live webhook secret is not configured.")
     return key, secret
 
 
@@ -63,6 +87,7 @@ async def create_order(data: OrderInput, user=Depends(get_current_user)):
     payload = {"amount": plan["amount"], "currency": "INR", "receipt": receipt}
     order = await provider("POST", "orders", json=payload)
     await collection.insert_one({**payload, "_id": order["id"], "userId": user["uid"],
+                                 "userEmail": user["email"],
                                  "plan": data.plan, "days": plan["days"], "status": "created",
                                  "createdAt": datetime.now(timezone.utc)})
     return {"order_id": order["id"], "key_id": credentials()[0], **payload}
@@ -72,11 +97,29 @@ async def capture(order, entity, signature=None):
     if not matches_capture(order, entity):
         raise HTTPException(409, "The payment does not match this order.")
     now = datetime.now(timezone.utc)
+    period_end = now + timedelta(days=order["days"])
     fields = {"status": "captured", "razorpayPaymentId": entity["id"],
-              "currentPeriodStart": now, "currentPeriodEnd": now + timedelta(days=order["days"])}
+              "currentPeriodStart": now, "currentPeriodEnd": period_end}
     if signature:
         fields["razorpaySignature"] = signature
-    await orders().update_one({"_id": order["_id"], "status": {"$ne": "captured"}}, {"$set": fields})
+    result = await orders().update_one({"_id": order["_id"], "status": {"$ne": "captured"}}, {"$set": fields})
+    if result.modified_count == 1:
+        users_col = get_users_collection()
+        if users_col is not None:
+            selector = {"email": order["userEmail"]} if order.get("userEmail") else {"uid": order["userId"]}
+            await users_col.update_one(
+                selector,
+                {"$set": {
+                    "uid": order["userId"],
+                    "plan": order.get("plan", "pro"),
+                    "subscription_status": "ACTIVE",
+                    "access_started_at": now,
+                    "access_expires_at": period_end,
+                    "is_pro": True,
+                    "updated_at": now,
+                }},
+                upsert=bool(order.get("userEmail")),
+            )
 
 
 @router.post("/api/payments/verify")
@@ -103,8 +146,9 @@ async def webhook(request: Request):
     event = json.loads(raw)
     kind = event.get("event")
     if kind in ("payment.captured", "payment.failed", "order.paid"):
-        entity = event["payload"]["payment"]["entity"]
-        order = await orders().find_one({"_id": entity["order_id"]})
+        entity = (event.get("payload") or {}).get("payment", {}).get("entity") or {}
+        order_id = entity.get("order_id")
+        order = await orders().find_one({"_id": order_id}) if order_id else None
         if order:
             if kind == "payment.failed":
                 await orders().update_one({"_id": order["_id"], "status": "created"}, {"$set": {"status": "failed"}})
