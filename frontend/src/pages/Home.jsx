@@ -299,11 +299,11 @@ export default function Home() {
   // 1. FAST INITIAL SPLASH (only while Firebase reads cached auth token from storage)
   if (authLoading) {
     return (
-      <div className="fixed inset-0 flex flex-col items-center justify-center bg-[var(--void)] text-[var(--ink-1)]">
-        <div className="w-12 h-12 rounded-2xl bg-[var(--simha-glow)] border border-[var(--edge)] flex items-center justify-center mx-auto mb-4 text-[var(--simha-cyan)] animate-pulse">
+      <div className="fixed inset-0 flex flex-col items-center justify-center bg-[var(--bg)] text-[var(--text)]">
+        <div className="w-12 h-12 rounded-2xl bg-[var(--primary-glow)] border border-[var(--border)] flex items-center justify-center mx-auto mb-4 text-[var(--primary)] animate-pulse">
           <Sparkles size={24} />
         </div>
-        <p className="text-xs font-semibold tracking-wide text-[var(--ink-2)]">Initializing Simha AI...</p>
+        <p className="text-xs font-semibold tracking-wide text-[var(--text)]">Initializing Simha AI...</p>
       </div>
     );
   }
@@ -312,7 +312,7 @@ export default function Home() {
   if (!user) {
     if (currentPage === "legal") {
       return (
-        <div className="h-screen flex flex-col bg-[var(--void)] text-[var(--ink-1)]">
+        <div className="h-screen flex flex-col bg-[var(--bg)] text-[var(--text)]">
           <LegalPages initialTab={legalTab} onBack={() => setCurrentPage("chat")} />
         </div>
       );
@@ -351,7 +351,7 @@ export default function Home() {
 
   // 3. AUTHENTICATED SIMHA AI WORKSPACE (IMMEDIATELY ACCESSIBLE)
   return (
-    <div className="fixed inset-0 flex overflow-hidden text-sm bg-[var(--void)] text-[var(--ink-1)]">
+    <div className="fixed inset-0 flex overflow-hidden text-sm bg-[var(--bg)] text-[var(--text)]">
       <ConnectionStatus theme={theme} />
 
       <Sidebar
@@ -390,14 +390,14 @@ export default function Home() {
 
         {/* Non-blocking AI Cluster status banner (only if warming up or degraded) */}
         {aiStatus === "warming_up" && (
-          <div className="px-4 py-1.5 bg-blue-500/10 border-b border-blue-500/20 text-blue-400 text-xs flex items-center justify-between shrink-0 z-10 animate-fade-in">
+          <div className="px-4 py-1.5 bg-primary/10 border-b border-primary/20 text-primary text-xs flex items-center justify-between shrink-0 z-10 animate-fade-in">
             <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
               <span>{backendMessage || "Simha AI cluster is warming up (cold-start). Workspaces are ready."}</span>
             </div>
             <button
               onClick={() => initBackendAndChats(user?.email)}
-              className="text-[11px] font-semibold underline hover:text-blue-300 transition"
+              className="text-[11px] font-semibold underline hover:text-primary transition"
             >
               Check Status
             </button>
@@ -405,14 +405,14 @@ export default function Home() {
         )}
 
         {aiStatus === "degraded" && (
-          <div className="px-4 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-amber-300 text-xs flex items-center justify-between shrink-0 z-10 animate-fade-in">
+          <div className="px-4 py-1.5 bg-warning/10 border-b border-warning/20 text-warning text-xs flex items-center justify-between shrink-0 z-10 animate-fade-in">
             <div className="flex items-center gap-2">
-              <AlertCircle size={14} className="text-amber-400 shrink-0" />
+              <AlertCircle size={14} className="text-warning shrink-0" />
               <span>{backendMessage || "AI inference is temporarily unreachable. You can continue browsing workspaces."}</span>
             </div>
             <button
               onClick={() => initBackendAndChats(user?.email)}
-              className="text-[11px] font-semibold underline hover:text-amber-200 transition"
+              className="text-[11px] font-semibold underline hover:text-warning transition"
             >
               Retry Connection
             </button>

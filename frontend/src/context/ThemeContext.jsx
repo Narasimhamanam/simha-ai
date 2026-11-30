@@ -14,7 +14,7 @@ function resolveInitialTheme() {
     const stored = localStorage.getItem("simha-theme") || localStorage.getItem("astra-theme");
     if (stored === "light" || stored === "dark" || stored === "system") return stored;
   } catch { /* Storage can be disabled by browser settings. */ }
-  return "system";
+  return "dark";
 }
 
 function applyTheme(preference) {
@@ -35,16 +35,20 @@ function applyTheme(preference) {
 
 export function ThemeProvider({ children }) {
   const [preference, setPreference] = useState(resolveInitialTheme);
+  const [palette,setPalette] = useState(() => document.documentElement.dataset.theme || "savanna");
   const dark = useSyncExternalStore(subscribe, systemDark);
   const effective = preference === "system" ? (dark ? "dark" : "light") : preference;
   useEffect(() => {
     applyTheme(effective);
-    try { localStorage.setItem("simha-theme", preference); }
+    document.documentElement.dataset.mode = effective;
+    document.documentElement.dataset.theme = palette;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg-rgb").trim().replace(/^(.*)$/, "rgb($1)"));
+    try { localStorage.setItem("simha-theme", preference); localStorage.setItem("simha-palette", palette); }
     catch { /* Apply the theme even if storage is disabled. */ }
-  }, [effective, preference]);
+  }, [effective, preference, palette]);
 
   const value = {
-    preference,
+    palette, setPalette, preference,
     theme: effective,
     setTheme: setPreference,
     toggleTheme: () => setPreference((p) => p === "dark" ? "light" : p === "light" ? "system" : "dark"),

@@ -1,0 +1,110 @@
+[
+  {
+    "width": 1440,
+    "key": "savanna",
+    "mode": "Dark",
+    "overflow": false
+  },
+  {
+    "width": 1440,
+    "key": "savanna",
+    "mode": "Light",
+    "overflow": false
+  },
+  {
+    "width": 1440,
+    "key": "aurora",
+    "mode": "Dark",
+    "overflow": false
+  },
+  {
+    "width": 1440,
+    "key": "aurora",
+    "mode": "Light",
+    "overflow": false
+  },
+  {
+    "width": 1440,
+    "key": "dusk",
+    "mode": "Dark",
+    "overflow": false
+  },
+  {
+    "width": 1440,
+    "key": "dusk",
+    "mode": "Light",
+    "overflow": false
+  },
+  {
+    "width": 820,
+    "key": "savanna",
+    "mode": "Dark",
+    "overflow": false
+  },
+  {
+    "width": 820,
+    "key": "savanna",
+    "mode": "Light",
+    "overflow": false
+  },
+  {
+    "width": 820,
+    "key": "aurora",
+    "mode": "Dark",
+    "overflow": false
+  },
+  {
+    "width": 820,
+    "key": "aurora",
+    "mode": "Light",
+    "overflow": false
+  },
+  {
+    "width": 820,
+    "key": "dusk",
+    "mode": "Dark",
+    "overflow": false
+  },
+  {
+    "width": 820,
+    "key": "dusk",
+    "mode": "Light",
+    "overflow": false
+  },
+  {
+    "width": 390,
+    "key": "savanna",
+    "mode": "Dark",
+    "overflow": false
+  },
+  {
+    "width": 390,
+    "key": "savanna",
+    "mode": "Light",
+    "overflow": false
+  },
+  {
+    "width": 390,
+    "key": "aurora",
+    "mode": "Dark",
+    "overflow": false
+  },
+  {
+    "width": 390,
+    "key": "aurora",
+    "mode": "Light",
+    "overflow": false
+  },
+  {
+    "width": 390,
+    "key": "dusk",
+    "mode": "Dark",
+    "overflow": false
+  },
+  {
+    "width": 390,
+    "key": "dusk",
+    "mode": "Light",
+    "overflow": false
+  }
+]

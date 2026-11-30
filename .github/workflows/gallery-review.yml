@@ -1,0 +1,45 @@
+name: Capture design foundation
+on:
+  push:
+    branches: [design/foundation-review]
+permissions:
+  contents: write
+jobs:
+  gallery:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - name: Install self-hosted fonts and capture tools
+        run: |
+          npm install @fontsource-variable/inter @fontsource-variable/fraunces @fontsource-variable/sora @fontsource/instrument-serif @fontsource-variable/noto-sans-telugu @fontsource-variable/noto-sans-devanagari @fontsource-variable/jetbrains-mono
+          npm install --no-save --package-lock=false playwright sharp
+          npx playwright install chromium
+      - name: Render icons and social preview
+        run: |
+          node scripts/prepare-fonts.mjs
+          node scripts/brand-assets.mjs
+      - run: npm run build
+      - run: npm run lint
+      - name: Capture gallery
+        run: |
+          npm run dev -- --host 127.0.0.1 > /tmp/gallery-vite.log 2>&1 &
+          for i in {1..30}; do curl -fsS http://127.0.0.1:5173/__ui && break || sleep 1; done
+          node scripts/gallery-review.mjs
+      - name: Store review outputs on the design branch
+        run: |
+          git config user.name "Simha UI review"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json public review
+          git diff --cached --quiet || git commit -m "Capture all six appearances at three viewport sizes"
+          git push origin HEAD:design/foundation-review
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simha-design-review
+          path: frontend/review/

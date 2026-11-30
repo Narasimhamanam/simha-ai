@@ -49,7 +49,7 @@ export default function ConnectionStatus() {
       className="fixed bottom-24 sm:bottom-6 left-1/2 -translate-x-1/2 z-[100] flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium glass-panel !rounded-full animate-fade-in"
       style={{
         color: status === "offline" ? "var(--error)" : "var(--success)",
-        borderColor: status === "offline" ? "rgba(239,68,68,0.2)" : "rgba(34,197,94,0.2)",
+        borderColor: status === "offline" ? "rgb(var(--accent-rgb)/0.2)" : "rgb(var(--primary-rgb)/0.2)",
       }}
     >
       {status === "offline" ? (

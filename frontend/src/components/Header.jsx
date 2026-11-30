@@ -2,10 +2,10 @@ import { Menu, SquarePen, Zap, Crown, BookOpen, Code2, Rocket, Sparkles } from "
 import ThemeToggle from "./ThemeToggle";
 
 const AGENTS = [
-  { value: "study", label: "Simha Study", icon: BookOpen, color: "#2DD4BF" },
-  { value: "coding", label: "Simha Code", icon: Code2, color: "#818CF8" },
-  { value: "productivity", label: "Productivity", icon: Rocket, color: "#A78BFA" },
-  { value: "wisdom", label: "Simha Wisdom", icon: Sparkles, color: "#00F0FF" },
+  { value: "study", label: "Simha Study", icon: BookOpen, color: "var(--primary)" },
+  { value: "coding", label: "Simha Code", icon: Code2, color: "var(--accent)" },
+  { value: "productivity", label: "Productivity", icon: Rocket, color: "var(--accent)" },
+  { value: "wisdom", label: "Simha Wisdom", icon: Sparkles, color: "var(--primary)" },
 ];
 
 export default function Header({
@@ -30,20 +30,20 @@ export default function Header({
       <div className="flex items-center gap-3">
         <button
           onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-          className="p-1.5 rounded-lg text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-white/5 transition lg:hidden"
+          className="p-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--text)] hover:bg-text/5 transition lg:hidden"
         >
           <Menu size={18} />
         </button>
 
         {currentPage === "chat" && chatTitle && (
-          <span className="text-xs font-semibold text-[var(--ink-2)] max-w-[180px] truncate hidden sm:block">
+          <span className="text-xs font-semibold text-[var(--text)] max-w-[180px] truncate hidden sm:block">
             {chatTitle}
           </span>
         )}
       </div>
 
       {/* Center: Agent Orbit Rail */}
-      <div className="flex items-center gap-1 bg-white/5 p-1 rounded-full border border-[var(--edge-subtle)]">
+      <div className="flex items-center gap-1 bg-text/5 p-1 rounded-full border border-[var(--border)]">
         {AGENTS.map(({ value, label, icon: Icon, color }) => {
           const isActive = selectedAgent === value;
           return (
@@ -52,8 +52,8 @@ export default function Header({
               onClick={() => setSelectedAgent(value)}
               className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold transition-all duration-200 ${
                 isActive
-                  ? "text-[var(--ink-1)] glass-panel !rounded-full shadow-sm"
-                  : "text-[var(--ink-3)] hover:text-[var(--ink-2)]"
+                  ? "text-[var(--text)] glass-panel !rounded-full shadow-sm"
+                  : "text-[var(--muted)] hover:text-[var(--text)]"
               }`}
               title={label}
             >
@@ -76,10 +76,10 @@ export default function Header({
         <div
           className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold tracking-tight border ${
             isPro
-              ? "text-[var(--astra-cyan)] bg-[var(--astra-glow)] border-[var(--edge)]"
+              ? "text-[var(--primary)] bg-[var(--primary-glow)] border-[var(--border)]"
               : messagesLeft <= 2
-              ? "text-red-400 bg-red-500/10 border-red-500/20"
-              : "text-[var(--ink-2)] bg-white/5 border-[var(--edge-subtle)]"
+              ? "text-error bg-error/10 border-error/20"
+              : "text-[var(--text)] bg-text/5 border-[var(--border)]"
           }`}
         >
           {isPro ? <Crown size={12} /> : <Zap size={12} />}
@@ -89,7 +89,7 @@ export default function Header({
         {currentPage === "chat" && (
           <button
             onClick={createNewChat}
-            className="p-1.5 rounded-lg text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-white/5 transition"
+            className="p-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--text)] hover:bg-text/5 transition"
             title="New workspace"
           >
             <SquarePen size={16} />

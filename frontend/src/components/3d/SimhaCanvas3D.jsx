@@ -9,10 +9,10 @@ import * as THREE from "three";
  */
 
 const AGENT_NODES = [
-  { id: "study",        label: "Study",        color: 0x2DD4BF, angle: 0 },
-  { id: "coding",       label: "Coding",       color: 0x818CF8, angle: Math.PI / 2 },
-  { id: "productivity", label: "Productivity", color: 0xA78BFA, angle: Math.PI },
-  { id: "wisdom",       label: "Wisdom",       color: 0x00F0FF, angle: (3 * Math.PI) / 2 },
+  { id: "study",        label: "Study",        color: "primary", angle: 0 },
+  { id: "coding",       label: "Coding",       color: "accent", angle: Math.PI / 2 },
+  { id: "productivity", label: "Productivity", color: "accent", angle: Math.PI },
+  { id: "wisdom",       label: "Wisdom",       color: "primary", angle: (3 * Math.PI) / 2 },
 ];
 
 export default function SimhaCanvas3D({
@@ -28,6 +28,7 @@ export default function SimhaCanvas3D({
     const container = mountRef.current;
     if (!container) return;
 
+    const rgb = (key) => getComputedStyle(document.documentElement).getPropertyValue(`--${key}-rgb`).trim().split(/\s+/).reduce((n,c)=>n*256+Number(c),0);
     const isLogin = mode === "login";
     const width = container.clientWidth || 380;
     const height = container.clientHeight || 300;
@@ -50,17 +51,17 @@ export default function SimhaCanvas3D({
     container.appendChild(renderer.domElement);
 
     // ── LIGHTING ──
-    scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+    scene.add(new THREE.AmbientLight(rgb("text"), 0.5));
 
-    const cyanLight = new THREE.PointLight(0x00F0FF, isLogin ? 3.0 : 2.4, 25);
+    const cyanLight = new THREE.PointLight(rgb("primary"), isLogin ? 3.0 : 2.4, 25);
     cyanLight.position.set(4, 5, 5);
     scene.add(cyanLight);
 
-    const violetLight = new THREE.PointLight(0x6366F1, 2.0, 18);
+    const violetLight = new THREE.PointLight(rgb("accent"), 2.0, 18);
     violetLight.position.set(-5, -3, 4);
     scene.add(violetLight);
 
-    const goldLight = new THREE.PointLight(0xFCD34D, 1.2, 14);
+    const goldLight = new THREE.PointLight(rgb("primary"), 1.2, 14);
     goldLight.position.set(0, -4, 3);
     scene.add(goldLight);
 
@@ -71,8 +72,8 @@ export default function SimhaCanvas3D({
     // Core: Faceted crystalline lion head
     const coreGeo = new THREE.IcosahedronGeometry(isLogin ? 1.45 : 1.18, 1);
     const coreMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0F766E,
-      emissive: 0x042F2E,
+      color: rgb("surface"),
+      emissive: rgb("bg"),
       metalness: 0.85,
       roughness: 0.18,
       clearcoat: 0.9,
@@ -85,7 +86,7 @@ export default function SimhaCanvas3D({
     // Mane lattice (outer glowing wireframe shell)
     const maneGeo = new THREE.IcosahedronGeometry(isLogin ? 1.68 : 1.34, 1);
     const maneMat = new THREE.MeshBasicMaterial({
-      color: 0x2DD4BF,
+      color: rgb("primary"),
       wireframe: true,
       transparent: true,
       opacity: 0.32,
@@ -96,8 +97,8 @@ export default function SimhaCanvas3D({
     // Eyes: dual emissive cognitive spheres
     const eyeGeo = new THREE.SphereGeometry(isLogin ? 0.14 : 0.11, 16, 16);
     const eyeMat = new THREE.MeshStandardMaterial({
-      color: 0x00F0FF,
-      emissive: 0x00F0FF,
+      color: rgb("primary"),
+      emissive: rgb("primary"),
       emissiveIntensity: 2.5,
       roughness: 0.1,
     });
@@ -114,8 +115,8 @@ export default function SimhaCanvas3D({
     const ring1 = new THREE.Mesh(
       ringGeo,
       new THREE.MeshStandardMaterial({
-        color: 0x6366F1,
-        emissive: 0x6366F1,
+        color: rgb("accent"),
+        emissive: rgb("accent"),
         emissiveIntensity: 0.6,
         transparent: true,
         opacity: 0.5,
@@ -127,8 +128,8 @@ export default function SimhaCanvas3D({
     const ring2 = new THREE.Mesh(
       ringGeo,
       new THREE.MeshStandardMaterial({
-        color: 0x00F0FF,
-        emissive: 0x00F0FF,
+        color: rgb("primary"),
+        emissive: rgb("primary"),
         emissiveIntensity: 0.5,
         transparent: true,
         opacity: 0.38,
@@ -148,8 +149,8 @@ export default function SimhaCanvas3D({
         const grp = new THREE.Group();
         const nGeo = new THREE.SphereGeometry(0.2, 20, 20);
         const nMat = new THREE.MeshStandardMaterial({
-          color: agent.color,
-          emissive: agent.color,
+          color: rgb(agent.color),
+          emissive: rgb(agent.color),
           emissiveIntensity: 1.0,
           metalness: 0.4,
           roughness: 0.2,
@@ -159,7 +160,7 @@ export default function SimhaCanvas3D({
 
         const hGeo = new THREE.RingGeometry(0.26, 0.32, 32);
         const hMat = new THREE.MeshBasicMaterial({
-          color: agent.color,
+          color: rgb(agent.color),
           side: THREE.DoubleSide,
           transparent: true,
           opacity: 0.5,
@@ -175,7 +176,7 @@ export default function SimhaCanvas3D({
         const lPos = new Float32Array(6);
         lGeo.setAttribute("position", new THREE.BufferAttribute(lPos, 3));
         const lMat = new THREE.LineBasicMaterial({
-          color: agent.color,
+          color: rgb(agent.color),
           transparent: true,
           opacity: 0.25,
         });
@@ -190,9 +191,9 @@ export default function SimhaCanvas3D({
     const pGeo = new THREE.BufferGeometry();
     const pPos = new Float32Array(pCount * 3);
     const pCol = new Float32Array(pCount * 3);
-    const cyanC = new THREE.Color(0x00F0FF);
-    const violetC = new THREE.Color(0x818CF8);
-    const tealC = new THREE.Color(0x2DD4BF);
+    const cyanC = new THREE.Color(rgb("primary"));
+    const violetC = new THREE.Color(rgb("accent"));
+    const tealC = new THREE.Color(rgb("primary"));
 
     for (let i = 0; i < pCount; i++) {
       const i3 = i * 3;

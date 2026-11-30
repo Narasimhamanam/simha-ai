@@ -1,11 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-
-import App from "./App";
 import "./index.css";
 
-ReactDOM.createRoot(document.getElementById("root")).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+const entry = import.meta.env.DEV && location.pathname === "/__ui"
+  ? import("./ui/Preview")
+  : import("./App");
+entry.then(({default: Application}) => {
+  ReactDOM.createRoot(document.getElementById("root")).render(<React.StrictMode><Application/></React.StrictMode>);
+});

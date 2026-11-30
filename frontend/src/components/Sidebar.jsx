@@ -65,7 +65,7 @@ export default function Sidebar({
     <>
       {/* Mobile backdrop */}
       <div
-        className={`fixed inset-0 bg-black/70 backdrop-blur-sm z-40 lg:hidden transition-opacity duration-300 ${
+        className={`fixed inset-0 bg-bg/70 backdrop-blur-sm z-40 lg:hidden transition-opacity duration-300 ${
           isSidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
         onClick={() => setIsSidebarOpen(false)}
@@ -80,14 +80,14 @@ export default function Sidebar({
           transition-all duration-300 ease-out
           ${expanded ? "w-[260px]" : "w-[64px]"}
           ${isSidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}
-          bg-[#0B0F17]/95 backdrop-blur-2xl
-          border-r border-[var(--edge-subtle)]
+          bg-[var(--bg)]/95 backdrop-blur-2xl
+          border-r border-[var(--border)]
         `}
         style={{ willChange: "width" }}
       >
         {/* Brand Header */}
         <div
-          className={`flex items-center h-14 border-b border-[var(--edge-subtle)] shrink-0 ${
+          className={`flex items-center h-14 border-b border-[var(--border)] shrink-0 ${
             expanded ? "px-4 justify-between" : "justify-center px-0"
           }`}
         >
@@ -96,7 +96,7 @@ export default function Sidebar({
           {expanded && (
             <button
               onClick={() => setIsSidebarOpen(false)}
-              className="lg:hidden p-1 rounded text-[var(--ink-3)] hover:text-[var(--ink-1)]"
+              className="lg:hidden p-1 rounded text-[var(--muted)] hover:text-[var(--text)]"
             >
               <X size={15} />
             </button>
@@ -135,18 +135,18 @@ export default function Sidebar({
                     expanded ? "px-3 py-2 gap-2.5" : "px-0 py-2 justify-center"
                   } text-xs font-medium ${
                     active
-                      ? "glass-panel !rounded-xl text-[var(--ink-1)] font-bold border-[var(--edge)] bg-[var(--astra-glow)]"
-                      : "text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-white/5"
+                      ? "glass-panel !rounded-xl text-[var(--text)] font-bold border-[var(--border)] bg-[var(--primary-glow)]"
+                      : "text-[var(--muted)] hover:text-[var(--text)] hover:bg-text/5"
                   }`}
                 >
                   <Icon
                     size={16}
-                    className={active ? "text-[var(--astra-cyan)]" : ""}
+                    className={active ? "text-[var(--primary)]" : ""}
                     strokeWidth={active ? 2.2 : 1.7}
                   />
                   {expanded && <span className="truncate">{label}</span>}
                   {active && expanded && (
-                    <div className="w-1.5 h-1.5 rounded-full bg-[var(--astra-cyan)] ml-auto" />
+                    <div className="w-1.5 h-1.5 rounded-full bg-[var(--primary)] ml-auto" />
                   )}
                 </button>
               );
@@ -161,8 +161,8 @@ export default function Sidebar({
                   expanded ? "px-3 py-2 gap-2.5" : "px-0 py-2 justify-center"
                 } text-xs font-medium ${
                   currentPage === "admin"
-                    ? "glass-panel !rounded-xl text-[var(--ink-1)] font-bold border-[var(--edge)] bg-[var(--astra-glow)]"
-                    : "text-amber-400/70 hover:text-amber-300 hover:bg-white/5"
+                    ? "glass-panel !rounded-xl text-[var(--text)] font-bold border-[var(--border)] bg-[var(--primary-glow)]"
+                    : "text-warning/70 hover:text-warning hover:bg-text/5"
                 }`}
               >
                 <Shield size={16} strokeWidth={1.7} />
@@ -175,14 +175,14 @@ export default function Sidebar({
           {expanded && (
             <div className="animate-fade-in pt-2">
               <div className="flex items-center justify-between px-3 mb-1">
-                <span className="text-[10px] uppercase font-bold tracking-widest text-[var(--ink-3)]">
+                <span className="text-[10px] uppercase font-bold tracking-widest text-[var(--muted)]">
                   Workspaces
                 </span>
-                <span className="text-[10px] font-mono text-[var(--ink-3)]">{chats.length}</span>
+                <span className="text-[10px] font-mono text-[var(--muted)]">{chats.length}</span>
               </div>
               <div className="space-y-0.5">
                 {chats.length === 0 ? (
-                  <p className="px-3 py-3 text-center text-xs text-[var(--ink-3)]">No workspaces yet</p>
+                  <p className="px-3 py-3 text-center text-xs text-[var(--muted)]">No workspaces yet</p>
                 ) : (
                   chats.map((chat) => {
                     const active = currentPage === "chat" && activeChatId === chat.id;
@@ -192,13 +192,13 @@ export default function Sidebar({
                         onClick={() => selectChat(chat.id)}
                         className={`group flex items-center gap-2 px-3 py-2 rounded-xl text-xs cursor-pointer transition-all ${
                           active
-                            ? "glass-panel !rounded-xl text-[var(--ink-1)] font-medium border-[var(--edge)]"
-                            : "text-[var(--ink-3)] hover:text-[var(--ink-2)] hover:bg-white/5"
+                            ? "glass-panel !rounded-xl text-[var(--text)] font-medium border-[var(--border)]"
+                            : "text-[var(--muted)] hover:text-[var(--text)] hover:bg-text/5"
                         }`}
                       >
                         <MessageSquare
                           size={13}
-                          className={`shrink-0 ${active ? "text-[var(--astra-cyan)]" : "opacity-40"}`}
+                          className={`shrink-0 ${active ? "text-[var(--primary)]" : "opacity-40"}`}
                         />
                         <span className="truncate flex-1">{chat.title || "Untitled Workspace"}</span>
                         <button
@@ -206,7 +206,7 @@ export default function Sidebar({
                             e.stopPropagation();
                             deleteChat(chat.id);
                           }}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-[var(--ink-3)] hover:text-red-400 transition"
+                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-[var(--muted)] hover:text-error transition"
                         >
                           <Trash2 size={12} />
                         </button>
@@ -220,11 +220,11 @@ export default function Sidebar({
         </div>
 
         {/* Pass Upgrade / Status Box */}
-        <div className={`border-t border-[var(--edge-subtle)] shrink-0 ${expanded ? "p-3" : "p-2"}`}>
+        <div className={`border-t border-[var(--border)] shrink-0 ${expanded ? "p-3" : "p-2"}`}>
           {expanded && !isPro && (
             <button
               onClick={() => navTo("pricing")}
-              className="w-full mb-2.5 flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold bg-[var(--astra-glow)] border border-[var(--edge)] text-[var(--astra-cyan)] hover:bg-[rgba(0,240,255,0.25)] transition shadow-sm"
+              className="w-full mb-2.5 flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold bg-[var(--primary-glow)] border border-[var(--border)] text-[var(--primary)] hover:bg-[rgb(var(--primary-rgb)/0.25)] transition shadow-sm"
             >
               <span className="flex items-center gap-1.5">
                 <Zap size={13} /> Get Simha Pass — ₹99
@@ -234,7 +234,7 @@ export default function Sidebar({
           )}
 
           {expanded && isPro && (
-            <div className="w-full mb-2.5 flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold bg-emerald-500/10 border border-emerald-500/25 text-emerald-400">
+            <div className="w-full mb-2.5 flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold bg-success/10 border border-success/25 text-success">
               <span className="flex items-center gap-1.5">
                 <Crown size={13} /> Simha Pass Active
               </span>
@@ -252,10 +252,10 @@ export default function Sidebar({
               <img
                 src={profile.avatar}
                 alt=""
-                className="w-7 h-7 rounded-lg object-cover shrink-0 ring-1 ring-white/10"
+                className="w-7 h-7 rounded-lg object-cover shrink-0 ring-1 ring-text/10"
               />
             ) : (
-              <div className="w-7 h-7 rounded-lg bg-[var(--astra-glow)] border border-[var(--edge)] flex items-center justify-center shrink-0 text-xs font-bold text-[var(--astra-cyan)]">
+              <div className="w-7 h-7 rounded-lg bg-[var(--primary-glow)] border border-[var(--border)] flex items-center justify-center shrink-0 text-xs font-bold text-[var(--primary)]">
                 {profile?.nickname?.charAt(0)?.toUpperCase() || "S"}
               </div>
             )}
@@ -263,16 +263,16 @@ export default function Sidebar({
             {expanded && (
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-bold truncate text-[var(--ink-1)]">
+                  <span className="text-xs font-bold truncate text-[var(--text)]">
                     {profile?.nickname?.split(" ")[0] || "Simha User"}
                   </span>
                   {isPro && (
-                    <span className="text-[9px] px-1 rounded font-bold bg-[var(--astra-glow)] text-[var(--astra-cyan)]">
+                    <span className="text-[9px] px-1 rounded font-bold bg-[var(--primary-glow)] text-[var(--primary)]">
                       PASS
                     </span>
                   )}
                 </div>
-                <span className="text-[10px] text-[var(--ink-3)] truncate block">
+                <span className="text-[10px] text-[var(--muted)] truncate block">
                   {profile?.email || ""}
                 </span>
               </div>
@@ -281,7 +281,7 @@ export default function Sidebar({
             {expanded && (
               <button
                 onClick={handleLogout}
-                className="p-1 rounded text-[var(--ink-3)] hover:text-red-400 transition"
+                className="p-1 rounded text-[var(--muted)] hover:text-error transition"
                 title="Sign out"
               >
                 <LogOut size={14} />

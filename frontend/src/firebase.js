@@ -33,4 +33,4 @@ calendarProvider.addScope("https://www.googleapis.com/auth/calendar.events");
 calendarProvider.setCustomParameters({ prompt: "consent" });
 
 // ── Email/Password helper (used in AuthModal for credential creation) ──────
-export const emailAuthProvider = EmailAuthProvider;
+export const emailAuthProvider = EmailAuthProvider;

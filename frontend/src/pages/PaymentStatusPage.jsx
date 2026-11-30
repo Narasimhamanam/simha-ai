@@ -75,24 +75,24 @@ export default function PaymentStatusPage({ onReturnToWorkspace, onRetryPayment 
   }, [orderId]);
 
   return (
-    <div className="flex-1 flex flex-col items-center justify-center min-h-[500px] p-6 text-center bg-[var(--void)] text-[var(--ink-1)]">
+    <div className="flex-1 flex flex-col items-center justify-center min-h-[500px] p-6 text-center bg-[var(--bg)] text-[var(--text)]">
       <div className="glass-panel p-8 max-w-md w-full animate-fade-in shadow-2xl">
         
         {/* PENDING STATE */}
         {status === "PENDING" && (
           <div>
-            <div className="w-14 h-14 rounded-2xl bg-[var(--simha-glow)] border border-[var(--edge)] flex items-center justify-center mx-auto mb-5 text-[var(--simha-cyan)]">
+            <div className="w-14 h-14 rounded-2xl bg-[var(--primary-glow)] border border-[var(--border)] flex items-center justify-center mx-auto mb-5 text-[var(--primary)]">
               <Loader2 size={26} className="animate-spin" />
             </div>
             <h2 className="text-xl font-bold tracking-tight mb-2">We're verifying your payment...</h2>
-            <p className="text-xs text-[var(--ink-3)] mb-6 leading-relaxed">
+            <p className="text-xs text-[var(--muted)] mb-6 leading-relaxed">
               {message}
             </p>
-            <div className="w-full bg-white/5 rounded-full h-1.5 overflow-hidden mb-6">
-              <div className="h-full bg-[var(--simha-cyan)] w-2/3 rounded-full animate-pulse" />
+            <div className="w-full bg-text/5 rounded-full h-1.5 overflow-hidden mb-6">
+              <div className="h-full bg-[var(--primary)] w-2/3 rounded-full animate-pulse" />
             </div>
-            <div className="flex items-center justify-center gap-1.5 text-[11px] text-[var(--ink-3)] mb-4">
-              <ShieldCheck size={13} className="text-[var(--simha-cyan)]" />
+            <div className="flex items-center justify-center gap-1.5 text-[11px] text-[var(--muted)] mb-4">
+              <ShieldCheck size={13} className="text-[var(--primary)]" />
               <span>Server-side verification with Cashfree</span>
             </div>
             {!loading && (
@@ -110,20 +110,20 @@ export default function PaymentStatusPage({ onReturnToWorkspace, onRetryPayment 
         {/* SUCCESS STATE */}
         {status === "SUCCESS" && (
           <div>
-            <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mx-auto mb-5 text-emerald-400 shadow-lg shadow-emerald-500/20">
+            <div className="w-14 h-14 rounded-2xl bg-success/10 border border-success/30 flex items-center justify-center mx-auto mb-5 text-success shadow-lg shadow-success/20">
               <CheckCircle2 size={30} />
             </div>
-            <h2 className="text-xl font-bold tracking-tight mb-1 text-[var(--ink-1)]">
+            <h2 className="text-xl font-bold tracking-tight mb-1 text-[var(--text)]">
               Payment Successful 🎉
             </h2>
-            <p className="text-xs font-semibold text-[var(--simha-cyan)] mb-4">
+            <p className="text-xs font-semibold text-[var(--primary)] mb-4">
               Your Simha 7-Day Pass is active.
             </p>
             
             {expiryDate && (
-              <div className="p-3.5 rounded-xl bg-white/5 border border-[var(--edge-subtle)] text-xs text-[var(--ink-2)] mb-6">
-                <span className="text-[11px] text-[var(--ink-3)] block mb-1 uppercase tracking-wider font-semibold">Valid until</span>
-                <span className="font-mono font-bold text-[var(--ink-1)] text-sm">{expiryDate}</span>
+              <div className="p-3.5 rounded-xl bg-text/5 border border-[var(--border)] text-xs text-[var(--text)] mb-6">
+                <span className="text-[11px] text-[var(--muted)] block mb-1 uppercase tracking-wider font-semibold">Valid until</span>
+                <span className="font-mono font-bold text-[var(--text)] text-sm">{expiryDate}</span>
               </div>
             )}
 
@@ -140,13 +140,13 @@ export default function PaymentStatusPage({ onReturnToWorkspace, onRetryPayment 
         {/* FAILED STATE */}
         {status === "FAILED" && (
           <div>
-            <div className="w-14 h-14 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-center justify-center mx-auto mb-5 text-red-400">
+            <div className="w-14 h-14 rounded-2xl bg-error/10 border border-error/30 flex items-center justify-center mx-auto mb-5 text-error">
               <XCircle size={30} />
             </div>
-            <h2 className="text-xl font-bold tracking-tight mb-2 text-[var(--ink-1)]">
+            <h2 className="text-xl font-bold tracking-tight mb-2 text-[var(--text)]">
               Payment was not completed.
             </h2>
-            <p className="text-xs text-[var(--ink-3)] mb-6 leading-relaxed">
+            <p className="text-xs text-[var(--muted)] mb-6 leading-relaxed">
               {message}
             </p>
 

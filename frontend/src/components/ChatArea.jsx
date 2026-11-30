@@ -21,10 +21,10 @@ function generateChatTitle(q) {
 }
 
 const AGENTS = [
-  { value: "study", label: "Simha Study", icon: BookOpen, color: "#2DD4BF" },
-  { value: "coding", label: "Simha Code", icon: Code2, color: "#818CF8" },
-  { value: "productivity", label: "Productivity", icon: Rocket, color: "#A78BFA" },
-  { value: "wisdom", label: "Simha Wisdom", icon: Sparkles, color: "#00F0FF" },
+  { value: "study", label: "Simha Study", icon: BookOpen, color: "var(--primary)" },
+  { value: "coding", label: "Simha Code", icon: Code2, color: "var(--accent)" },
+  { value: "productivity", label: "Productivity", icon: Rocket, color: "var(--accent)" },
+  { value: "wisdom", label: "Simha Wisdom", icon: Sparkles, color: "var(--primary)" },
 ];
 
 const SUGGESTIONS = {
@@ -367,11 +367,11 @@ export default function ChatArea({
   const hasMessages = (activeChat?.messages || []).length > 0;
 
   return (
-    <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden relative bg-[var(--void)]">
+    <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden relative bg-[var(--bg)]">
       
       {/* ── QUOTA WARNING BANNER ── */}
       {quotaReached && (
-        <div className="bg-amber-500/10 border-b border-amber-500/20 px-4 py-2.5 flex items-center justify-between text-xs text-amber-300">
+        <div className="bg-warning/10 border-b border-warning/20 px-4 py-2.5 flex items-center justify-between text-xs text-warning">
           <div className="flex items-center gap-2">
             <Lock size={14} />
             <span>Daily free quota reached (10/10 messages). Upgrade for 100 messages/day.</span>
@@ -403,10 +403,10 @@ export default function ChatArea({
               </div>
 
               {/* Greeting */}
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight mb-2 text-[var(--ink-1)]">
+              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight mb-2 text-[var(--text)]">
                 How can Simha AI assist you today?
               </h1>
-              <p className="text-xs text-[var(--ink-3)] max-w-md mb-8 leading-relaxed">
+              <p className="text-xs text-[var(--muted)] max-w-md mb-8 leading-relaxed">
                 Autonomous multi-agent intelligence for software engineering, study, document research, and execution.
               </p>
 
@@ -416,7 +416,7 @@ export default function ChatArea({
                   <button
                     key={i}
                     onClick={() => handleSend(s.text)}
-                    className="glass-panel !rounded-full px-4 py-2 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink-1)] hover:border-[var(--edge-hover)] transition-colors"
+                    className="glass-panel !rounded-full px-4 py-2 text-xs font-medium text-[var(--text)] hover:text-[var(--text)] hover:border-[var(--border-strong)] transition-colors"
                   >
                     {s.text}
                   </button>
@@ -448,11 +448,11 @@ export default function ChatArea({
                             <AgentIcon size={11} style={{ color: mAgent.color }} />
                           </div>
                         )}
-                        <span className="text-[11px] font-semibold text-[var(--ink-3)]">
+                        <span className="text-[11px] font-semibold text-[var(--muted)]">
                           {isUser ? user?.displayName?.split(" ")[0] || "You" : mAgent.label}
                         </span>
                         {!isUser && (
-                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-[var(--ink-3)] border border-[var(--edge-subtle)]">
+                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-text/5 text-[var(--muted)] border border-[var(--border)]">
                             Simha Engine
                           </span>
                         )}
@@ -462,20 +462,20 @@ export default function ChatArea({
                       <div
                         className={`rounded-2xl transition-all ${
                           isUser
-                            ? "bg-[rgba(0,240,255,0.1)] border border-[var(--edge)] px-4 py-3 text-sm text-[var(--ink-1)]"
+                            ? "bg-[rgb(var(--primary-rgb)/0.1)] border border-[var(--border)] px-4 py-3 text-sm text-[var(--text)]"
                             : "px-1 py-1"
                         }`}
                       >
                         {msg.image && (
-                          <div className="mb-3 rounded-xl overflow-hidden max-w-[260px] border border-[var(--edge-subtle)]">
+                          <div className="mb-3 rounded-xl overflow-hidden max-w-[260px] border border-[var(--border)]">
                             <img src={msg.image} alt="Uploaded attachment" className="w-full object-cover max-h-[200px]" />
                           </div>
                         )}
 
                         {msg.file && (
                           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg mb-3 text-xs glass-panel">
-                            <FileText size={13} className="text-[var(--astra-cyan)]" />
-                            <span className="text-[var(--ink-2)]">{msg.file}</span>
+                            <FileText size={13} className="text-[var(--primary)]" />
+                            <span className="text-[var(--text)]">{msg.file}</span>
                           </div>
                         )}
 
@@ -496,17 +496,17 @@ export default function ChatArea({
                                   const cId = `c_${idx}_${Math.random().toString(36).slice(2, 8)}`;
                                   if (!inline && match) {
                                     return (
-                                      <div className="my-3 rounded-xl overflow-hidden glass-panel border-t-2 border-t-[var(--astra-cyan)]">
-                                        <div className="flex items-center justify-between px-3.5 py-1.5 text-[11px] font-mono border-b border-[var(--edge-subtle)] text-[var(--ink-3)]">
-                                          <span className="text-[var(--astra-cyan)]">{lang}</span>
+                                      <div className="my-3 rounded-xl overflow-hidden glass-panel border-t-2 border-t-[var(--primary)]">
+                                        <div className="flex items-center justify-between px-3.5 py-1.5 text-[11px] font-mono border-b border-[var(--border)] text-[var(--muted)]">
+                                          <span className="text-[var(--primary)]">{lang}</span>
                                           <button
                                             onClick={() => copyCode(code, cId)}
-                                            className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/5 transition"
+                                            className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-text/5 transition"
                                           >
                                             {copiedCodeId === cId ? (
                                               <>
-                                                <Check size={11} className="text-emerald-400" />
-                                                <span className="text-emerald-400">Copied</span>
+                                                <Check size={11} className="text-success" />
+                                                <span className="text-success">Copied</span>
                                               </>
                                             ) : (
                                               <>
@@ -542,15 +542,15 @@ export default function ChatArea({
 
                       {/* Footer Actions */}
                       {!isUser && msg.content && (
-                        <div className="mt-2 flex items-center justify-between text-[10px] text-[var(--ink-3)]">
+                        <div className="mt-2 flex items-center justify-between text-[10px] text-[var(--muted)]">
                           <button
                             onClick={() => copyMsg(msg.content, idx)}
-                            className="flex items-center gap-1 hover:text-[var(--ink-1)] transition"
+                            className="flex items-center gap-1 hover:text-[var(--text)] transition"
                           >
                             {copiedMsgIdx === idx ? (
                               <>
-                                <Check size={11} className="text-emerald-400" />
-                                <span className="text-emerald-400">Copied</span>
+                                <Check size={11} className="text-success" />
+                                <span className="text-success">Copied</span>
                               </>
                             ) : (
                               <>
@@ -575,13 +575,13 @@ export default function ChatArea({
           {loading && (!activeChat?.messages || activeChat.messages[activeChat.messages.length - 1]?.role !== "assistant") && (
             <div className="flex items-center gap-3 mb-4 pl-4 animate-fade-in">
               <div className="w-5 h-5 rounded-md flex items-center justify-center glass-panel">
-                <Sparkles size={11} className="text-[var(--astra-cyan)] animate-spin" />
+                <Sparkles size={11} className="text-[var(--primary)] animate-spin" />
               </div>
               <div className="flex items-center gap-1.5">
-                <div className="w-1.5 h-1.5 rounded-full bg-[var(--astra-cyan)] animate-bounce" style={{ animationDelay: "0ms" }} />
-                <div className="w-1.5 h-1.5 rounded-full bg-[var(--astra-cyan)] animate-bounce" style={{ animationDelay: "150ms" }} />
-                <div className="w-1.5 h-1.5 rounded-full bg-[var(--astra-cyan)] animate-bounce" style={{ animationDelay: "300ms" }} />
-                <span className="text-xs ml-1 text-[var(--ink-3)]">{agentObj.label} analyzing...</span>
+                <div className="w-1.5 h-1.5 rounded-full bg-[var(--primary)] animate-bounce" style={{ animationDelay: "0ms" }} />
+                <div className="w-1.5 h-1.5 rounded-full bg-[var(--primary)] animate-bounce" style={{ animationDelay: "150ms" }} />
+                <div className="w-1.5 h-1.5 rounded-full bg-[var(--primary)] animate-bounce" style={{ animationDelay: "300ms" }} />
+                <span className="text-xs ml-1 text-[var(--muted)]">{agentObj.label} analyzing...</span>
               </div>
             </div>
           )}
@@ -591,13 +591,13 @@ export default function ChatArea({
       </div>
 
       {/* ── FLOATING COMPOSER CAPSULE ── */}
-      <div className="sticky bottom-0 z-20 px-4 sm:px-6 pb-4 sm:pb-5 pt-2 bg-gradient-to-t from-[var(--void)] via-[var(--void)]/90 to-transparent">
+      <div className="sticky bottom-0 z-20 px-4 sm:px-6 pb-4 sm:pb-5 pt-2 bg-gradient-to-t from-[var(--bg)] via-[var(--bg)]/90 to-transparent">
         <div className="max-w-[680px] mx-auto w-full">
           {/* Error Banner */}
           {errorMessage && (
-            <div className="mb-2 px-3 py-1.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-center justify-between animate-fade-in">
+            <div className="mb-2 px-3 py-1.5 rounded-xl bg-error/10 border border-error/20 text-error text-xs flex items-center justify-between animate-fade-in">
               <span>{errorMessage}</span>
-              <button onClick={() => setErrorMessage("")} className="text-[10px] underline ml-2 hover:text-red-300">Dismiss</button>
+              <button onClick={() => setErrorMessage("")} className="text-[10px] underline ml-2 hover:text-error">Dismiss</button>
             </div>
           )}
 
@@ -607,18 +607,18 @@ export default function ChatArea({
               {imagePreview && (
                 <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl glass-panel">
                   <img src={imagePreview} alt="" className="w-5 h-5 rounded object-cover" />
-                  <span className="text-[11px] text-[var(--ink-2)] max-w-[120px] truncate">{selectedImage?.name}</span>
-                  <button onClick={() => { setSelectedImage(null); setImagePreview(null); }} className="text-[var(--ink-3)] hover:text-[var(--ink-1)]">
+                  <span className="text-[11px] text-[var(--text)] max-w-[120px] truncate">{selectedImage?.name}</span>
+                  <button onClick={() => { setSelectedImage(null); setImagePreview(null); }} className="text-[var(--muted)] hover:text-[var(--text)]">
                     <X size={12} />
                   </button>
                 </div>
               )}
               {selectedFile && (
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl glass-panel text-xs border border-[var(--edge-subtle)]">
-                  <FileText size={14} className="text-[var(--astra-cyan)] shrink-0" />
+                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl glass-panel text-xs border border-[var(--border)]">
+                  <FileText size={14} className="text-[var(--primary)] shrink-0" />
                   <div className="flex flex-col text-left">
-                    <span className="text-[11px] font-medium text-[var(--ink-1)] max-w-[180px] truncate">{selectedFile.name}</span>
-                    <span className="text-[9px] text-[var(--ink-3)]">
+                    <span className="text-[11px] font-medium text-[var(--text)] max-w-[180px] truncate">{selectedFile.name}</span>
+                    <span className="text-[9px] text-[var(--muted)]">
                       {uploadState === "uploading" && "Uploading document..."}
                       {uploadState === "indexing" && "Indexing into Simha Docs..."}
                       {uploadState === "ready" && `✓ Ready (${activeDoc?.pages || 1} sections indexed)`}
@@ -633,7 +633,7 @@ export default function ChatArea({
                       setUploadErrorMsg("");
                       if (fileRef.current) fileRef.current.value = "";
                     }}
-                    className="p-1 rounded text-[var(--ink-3)] hover:text-rose-400 hover:bg-white/5 transition ml-1"
+                    className="p-1 rounded text-[var(--muted)] hover:text-error hover:bg-text/5 transition ml-1"
                     title="Remove document"
                   >
                     <X size={12} />
@@ -641,14 +641,14 @@ export default function ChatArea({
                 </div>
               )}
               {activeDoc && !selectedFile && (
-                <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-[var(--astra-glow)] border border-[var(--edge)] text-xs">
-                  <FileText size={13} className="text-[var(--astra-cyan)]" />
-                  <span className="text-[11px] text-[var(--ink-2)] font-medium max-w-[160px] truncate">
+                <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-[var(--primary-glow)] border border-[var(--border)] text-xs">
+                  <FileText size={13} className="text-[var(--primary)]" />
+                  <span className="text-[11px] text-[var(--text)] font-medium max-w-[160px] truncate">
                     Attached: {activeDoc.file_name}
                   </span>
                   <button
                     onClick={() => setActiveDoc(null)}
-                    className="p-0.5 rounded text-[var(--ink-3)] hover:text-[var(--ink-1)]"
+                    className="p-0.5 rounded text-[var(--muted)] hover:text-[var(--text)]"
                     title="Detach document"
                   >
                     <X size={11} />
@@ -672,7 +672,7 @@ export default function ChatArea({
               }
               disabled={quotaReached}
               rows={1}
-              className="w-full resize-none bg-transparent px-4 pt-3 pb-1.5 text-sm outline-none leading-relaxed max-h-40 overflow-y-auto text-[var(--ink-1)]"
+              className="w-full resize-none bg-transparent px-4 pt-3 pb-1.5 text-sm outline-none leading-relaxed max-h-40 overflow-y-auto text-[var(--text)]"
             />
 
             <div className="flex items-center justify-between px-3 pb-2.5 pt-0.5">
@@ -682,7 +682,7 @@ export default function ChatArea({
                 <div className="relative">
                   <button
                     onClick={() => setShowAgentPicker(!showAgentPicker)}
-                    className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-semibold transition text-[var(--ink-3)] bg-white/5 border border-[var(--edge-subtle)]"
+                    className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-semibold transition text-[var(--muted)] bg-text/5 border border-[var(--border)]"
                   >
                     <agentObj.icon size={12} style={{ color: agentObj.color }} />
                     <span className="hidden sm:inline">{agentObj.label}</span>
@@ -709,10 +709,10 @@ export default function ChatArea({
                                 setShowAgentPicker(false);
                               }}
                               className={`w-full flex items-center gap-2 p-2 rounded-xl text-xs transition ${
-                                sel ? "font-bold bg-[var(--astra-glow)] text-[var(--ink-1)]" : "text-[var(--ink-3)] hover:text-[var(--ink-1)]"
+                                sel ? "font-bold bg-[var(--primary-glow)] text-[var(--text)]" : "text-[var(--muted)] hover:text-[var(--text)]"
                               }`}
                             >
-                              <I size={14} style={{ color: sel ? a.color : "var(--ink-3)" }} />
+                              <I size={14} style={{ color: sel ? a.color : "var(--muted)" }} />
                               <span>{a.label}</span>
                             </button>
                           );
@@ -734,7 +734,7 @@ export default function ChatArea({
                 />
                 <button
                   onClick={() => fileRef.current?.click()}
-                  className="p-1.5 rounded-lg transition text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-white/5"
+                  className="p-1.5 rounded-lg transition text-[var(--muted)] hover:text-[var(--text)] hover:bg-text/5"
                   title="Attach document up to 30MB (PDF, DOCX, TXT, CSV)"
                 >
                   <Paperclip size={15} />
@@ -758,7 +758,7 @@ export default function ChatArea({
                 />
                 <button
                   onClick={() => imgRef.current?.click()}
-                  className="p-1.5 rounded-lg transition text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-white/5"
+                  className="p-1.5 rounded-lg transition text-[var(--muted)] hover:text-[var(--text)] hover:bg-text/5"
                   title="Attach image for visual analysis"
                 >
                   <ImageIcon size={15} />
@@ -783,7 +783,7 @@ export default function ChatArea({
             </div>
           </div>
 
-          <p className="mt-2 text-center text-[10px] tracking-wide text-[var(--ink-3)] opacity-60">
+          <p className="mt-2 text-center text-[10px] tracking-wide text-[var(--muted)] opacity-60">
             Simha AI · Your Intelligent Multi-Agent AI Platform
           </p>
         </div>

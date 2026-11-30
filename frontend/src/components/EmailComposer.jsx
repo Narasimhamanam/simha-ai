@@ -203,37 +203,37 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
   };
 
   // ── Shared styling classes ──
-  const inputCls = "w-full rounded-xl border border-[var(--edge-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--mane-gold)] transition text-[var(--ink-1)] placeholder-[var(--ink-3)]";
-  const labelCls = "block text-xs font-semibold mb-1.5 text-[var(--ink-2)]";
+  const inputCls = "w-full rounded-xl border border-[var(--border)] bg-[var(--surface-1)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--primary)] transition text-[var(--text)] placeholder-[var(--muted)]";
+  const labelCls = "block text-xs font-semibold mb-1.5 text-[var(--text)]";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in text-[var(--ink-1)]">
-      <div className="absolute inset-0 bg-black/75 backdrop-blur-md" onClick={onClose} />
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in text-[var(--text)]">
+      <div className="absolute inset-0 bg-bg/75 backdrop-blur-md" onClick={onClose} />
 
-      <div className="relative w-full sm:max-w-2xl max-h-[100dvh] sm:max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-3xl overflow-hidden glass-panel border border-[var(--edge-subtle)] shadow-2xl bg-[var(--canvas-bg)]">
+      <div className="relative w-full sm:max-w-2xl max-h-[100dvh] sm:max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-3xl overflow-hidden glass-panel border border-[var(--border)] shadow-2xl bg-[var(--canvas-bg)]">
         
         {/* Header */}
-        <div className="flex items-center justify-between px-6 h-14 border-b border-[var(--edge-subtle)] shrink-0 bg-[var(--surface-1)]">
+        <div className="flex items-center justify-between px-6 h-14 border-b border-[var(--border)] shrink-0 bg-[var(--surface-1)]">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-xl bg-[var(--mane-gold-glow)] border border-[rgba(214,168,79,0.3)] flex items-center justify-center text-[var(--mane-gold)]">
+            <div className="w-8 h-8 rounded-xl bg-[var(--primary-glow)] border border-[rgb(var(--accent-rgb)/0.3)] flex items-center justify-center text-[var(--primary)]">
               <Mail size={16} />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-[var(--ink-1)]">Simha AI Email Composer</h2>
-              <p className="text-[11px] text-[var(--ink-3)]">Intelligent drafting, custom tone, & direct Gmail delivery</p>
+              <h2 className="text-sm font-bold text-[var(--text)]">Simha AI Email Composer</h2>
+              <p className="text-[11px] text-[var(--muted)]">Intelligent drafting, custom tone, & direct Gmail delivery</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
               onClick={handleClear}
-              className="p-1.5 rounded-lg text-[var(--ink-3)] hover:text-red-400 hover:bg-white/5 transition"
+              className="p-1.5 rounded-lg text-[var(--muted)] hover:text-error hover:bg-text/5 transition"
               title="Clear composer"
             >
               <Trash2 size={15} />
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-white/5 transition"
+              className="p-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--text)] hover:bg-text/5 transition"
               title="Close"
             >
               <X size={16} />
@@ -270,8 +270,8 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
                       onClick={() => setTone(t)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
                         tone === t
-                          ? "bg-[var(--mane-gold-glow)] border-[var(--mane-gold)] text-[var(--mane-gold)] font-bold shadow-sm"
-                          : "border-[var(--edge-subtle)] text-[var(--ink-2)] hover:border-[var(--edge-hover)] bg-[var(--surface-1)]"
+                          ? "bg-[var(--primary-glow)] border-[var(--primary)] text-[var(--primary)] font-bold shadow-sm"
+                          : "border-[var(--border)] text-[var(--text)] hover:border-[var(--border-strong)] bg-[var(--surface-1)]"
                       }`}
                     >
                       {t}
@@ -306,7 +306,7 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
 
               {/* Sample Prompts */}
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-widest block mb-2 text-[var(--ink-3)]">
+                <span className="text-[10px] font-bold uppercase tracking-widest block mb-2 text-[var(--muted)]">
                   Quick Templates
                 </span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -317,7 +317,7 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
                         setPrompt(p);
                         handleGenerate(p);
                       }}
-                      className="float-card !rounded-xl p-2.5 text-left text-xs text-[var(--ink-2)] hover:text-[var(--ink-1)] transition"
+                      className="float-card !rounded-xl p-2.5 text-left text-xs text-[var(--text)] hover:text-[var(--text)] transition"
                     >
                       {p}
                     </button>
@@ -330,7 +330,7 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
                 <button
                   type="button"
                   onClick={handleClear}
-                  className="btn-ghost text-xs text-[var(--ink-3)] hover:text-[var(--ink-1)]"
+                  className="btn-ghost text-xs text-[var(--muted)] hover:text-[var(--text)]"
                 >
                   Clear Fields
                 </button>
@@ -351,7 +351,7 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-2.5">
                 <div className="flex items-center gap-2">
-                  <span className="w-14 text-xs font-semibold text-[var(--ink-3)]">To:</span>
+                  <span className="w-14 text-xs font-semibold text-[var(--muted)]">To:</span>
                   <input
                     type="text"
                     value={draft.to}
@@ -361,7 +361,7 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
                   />
                   <button
                     onClick={() => setShowCc(!showCc)}
-                    className="text-xs px-1 text-[var(--mane-gold)] font-medium hover:underline"
+                    className="text-xs px-1 text-[var(--primary)] font-medium hover:underline"
                   >
                     {showCc ? "Hide CC" : "Add CC"}
                   </button>
@@ -369,7 +369,7 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
 
                 {showCc && (
                   <div className="flex items-center gap-2">
-                    <span className="w-14 text-xs font-semibold text-[var(--ink-3)]">Cc:</span>
+                    <span className="w-14 text-xs font-semibold text-[var(--muted)]">Cc:</span>
                     <input
                       type="text"
                       value={draft.cc}
@@ -381,7 +381,7 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
                 )}
 
                 <div className="flex items-center gap-2">
-                  <span className="w-14 text-xs font-semibold text-[var(--ink-3)]">Subject:</span>
+                  <span className="w-14 text-xs font-semibold text-[var(--muted)]">Subject:</span>
                   <input
                     type="text"
                     value={draft.subject}
@@ -394,8 +394,8 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-semibold text-[var(--ink-2)]">Email Body:</label>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--mane-gold-glow)] text-[var(--mane-gold)] border border-[rgba(214,168,79,0.3)]">
+                  <label className="text-xs font-semibold text-[var(--text)]">Email Body:</label>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--primary-glow)] text-[var(--primary)] border border-[rgb(var(--accent-rgb)/0.3)]">
                     Tone: {draft.tone || tone}
                   </span>
                 </div>
@@ -408,14 +408,14 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
               </div>
 
               {draft.suggestions && (
-                <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-xs text-blue-300 flex items-start gap-2">
-                  <Sparkles size={14} className="shrink-0 mt-0.5 text-blue-400" />
+                <div className="p-2.5 rounded-xl bg-primary/10 border border-primary/20 text-xs text-primary flex items-start gap-2">
+                  <Sparkles size={14} className="shrink-0 mt-0.5 text-primary" />
                   <span>{draft.suggestions}</span>
                 </div>
               )}
 
               {/* Draft Action Controls */}
-              <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-[var(--edge-subtle)]">
+              <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-[var(--border)]">
                 <div className="flex items-center gap-2">
                   <input type="file" ref={fileInputRef} hidden multiple onChange={handleFileAttach} />
                   <button
@@ -429,13 +429,13 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
                     onClick={copyDraft}
                     className="btn-ghost flex items-center gap-1.5 text-xs"
                   >
-                    {copied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                    {copied ? <Check size={13} className="text-success" /> : <Copy size={13} />}
                     <span>{copied ? "Copied" : "Copy Draft"}</span>
                   </button>
                   <button
                     onClick={() => handleGenerate()}
                     disabled={generating}
-                    className="btn-ghost flex items-center gap-1.5 text-xs text-[var(--mane-gold)]"
+                    className="btn-ghost flex items-center gap-1.5 text-xs text-[var(--primary)]"
                     title="Regenerate with current settings"
                   >
                     <RefreshCw size={13} className={generating ? "animate-spin" : ""} />
@@ -459,12 +459,12 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
           {/* STEP 3: GOOGLE OAUTH PERMISSION */}
           {step === STEP.PERMISSION && (
             <div className="py-8 text-center max-w-sm mx-auto space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-[var(--mane-gold-glow)] border border-[rgba(214,168,79,0.3)] flex items-center justify-center mx-auto text-[var(--mane-gold)]">
+              <div className="w-12 h-12 rounded-2xl bg-[var(--primary-glow)] border border-[rgb(var(--accent-rgb)/0.3)] flex items-center justify-center mx-auto text-[var(--primary)]">
                 <Lock size={22} />
               </div>
               <div>
-                <h3 className="text-base font-bold text-[var(--ink-1)]">Connect Gmail to Send</h3>
-                <p className="text-xs mt-1 leading-relaxed text-[var(--ink-3)]">
+                <h3 className="text-base font-bold text-[var(--text)]">Connect Gmail to Send</h3>
+                <p className="text-xs mt-1 leading-relaxed text-[var(--muted)]">
                   Authorize Simha AI to send this drafted email securely from your verified Google account.
                 </p>
               </div>
@@ -481,20 +481,20 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
           {/* STEP 4: SENDING STATE */}
           {step === STEP.SENDING && (
             <div className="py-12 text-center space-y-3">
-              <Loader2 size={32} className="animate-spin mx-auto text-[var(--mane-gold)]" />
-              <p className="text-sm font-semibold text-[var(--ink-2)]">Sending your email securely via Gmail API...</p>
+              <Loader2 size={32} className="animate-spin mx-auto text-[var(--primary)]" />
+              <p className="text-sm font-semibold text-[var(--text)]">Sending your email securely via Gmail API...</p>
             </div>
           )}
 
           {/* STEP 5: SUCCESS STATE */}
           {step === STEP.SUCCESS && (
             <div className="py-8 text-center max-w-sm mx-auto space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mx-auto text-emerald-400">
+              <div className="w-12 h-12 rounded-2xl bg-success/10 border border-success/20 flex items-center justify-center mx-auto text-success">
                 <CheckCircle2 size={24} />
               </div>
               <div>
-                <h3 className="text-base font-bold text-[var(--ink-1)]">Email Sent Successfully!</h3>
-                <p className="text-xs mt-1 text-[var(--ink-3)]">Your message has been delivered to {draft.to}.</p>
+                <h3 className="text-base font-bold text-[var(--text)]">Email Sent Successfully!</h3>
+                <p className="text-xs mt-1 text-[var(--muted)]">Your message has been delivered to {draft.to}.</p>
               </div>
               <button onClick={onClose} className="btn-gold w-full">Done</button>
             </div>
@@ -503,12 +503,12 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
           {/* STEP 6: ERROR STATE */}
           {step === STEP.ERROR && (
             <div className="py-8 text-center max-w-sm mx-auto space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center justify-center mx-auto text-red-400">
+              <div className="w-12 h-12 rounded-2xl bg-error/10 border border-error/20 flex items-center justify-center mx-auto text-error">
                 <AlertCircle size={24} />
               </div>
               <div>
-                <h3 className="text-base font-bold text-[var(--ink-1)]">Action Failed</h3>
-                <p className="text-xs mt-1 text-[var(--ink-3)]">{errorMsg || "An unexpected error occurred."}</p>
+                <h3 className="text-base font-bold text-[var(--text)]">Action Failed</h3>
+                <p className="text-xs mt-1 text-[var(--muted)]">{errorMsg || "An unexpected error occurred."}</p>
               </div>
               <div className="flex gap-2">
                 <button onClick={() => setStep(STEP.PROMPT)} className="btn-ghost flex-1">
