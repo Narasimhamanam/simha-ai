@@ -75,7 +75,7 @@ async def get_user_entitlement(email: str) -> Dict[str, Any]:
             time_left = expires_at_dt - now
             days_remaining = max(1, time_left.days + (1 if time_left.seconds > 0 else 0))
             return {
-                "plan": "ASTRA_7_DAY",
+                "plan": plan if plan and plan != "FREE" else "ASTRA_7_DAY",
                 "subscription_status": "ACTIVE",
                 "access_started_at": user.get("access_started_at").isoformat() if isinstance(user.get("access_started_at"), datetime) else user.get("access_started_at"),
                 "access_expires_at": expires_at_dt.isoformat(),

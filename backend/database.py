@@ -129,6 +129,12 @@ async def ensure_indexes():
             await database.agent_limits.create_index("expires", expireAfterSeconds=0)
             await database.agent_campaigns.create_index([("userId", 1), ("createdAt", -1)])
             await database.agent_drafts.create_index([("userId", 1), ("campaign", 1)])
+            await database.agent_resumes.create_index("userId", unique=True)
+            await database.agent_send_queue.create_index([("userId", 1), ("createdAt", -1)])
+            await database.agent_send_queue.create_index("idempotencyKey")
+            await database.gmail_oauth.create_index("_id")
+            await database.calendar_oauth.create_index("_id")
+            await database.calendar_events.create_index([("userId", 1), ("requestId", 1)], unique=True)
         users = get_users_collection()
         if users is not None:
             await users.create_index("email", unique=True, sparse=True)

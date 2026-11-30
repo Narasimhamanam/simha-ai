@@ -57,7 +57,10 @@ export default function Home() {
     window.location.pathname.includes("/payment/success") ||
     window.location.search.includes("order_id") ||
     window.location.search.includes("link_id");
-  const initialPage = isPaymentRedirect ? "payment_status" : "chat";
+  const isOAuthRedirect =
+    window.location.search.includes("oauth=gmail") ||
+    window.location.search.includes("oauth=calendar");
+  const initialPage = isPaymentRedirect ? "payment_status" : isOAuthRedirect ? "agent" : "chat";
 
   const [currentPage, setCurrentPage] = useState(initialPage);
   const [legalTab, setLegalTab] = useState("terms");
@@ -447,6 +450,7 @@ export default function Home() {
             usage={usage}
             onBack={() => setCurrentPage("chat")}
             onStartFree={() => setCurrentPage("chat")}
+            onUpgrade={() => fetchUsage(user?.email)}
           />
         )}
 

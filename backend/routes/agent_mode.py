@@ -1,9 +1,16 @@
-"""Authenticated campaign draft review and shared per-owner agent request limits."""
+"""Complete Agent Mode API — résumé, company discovery, draft generation,
+Gmail/Calendar OAuth, and durable sending queue.
+
+All routes require an active paid plan (Pro). Owner isolation is enforced
+via Firebase uid from the verified JWT.
+"""
+import asyncio
+import os
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Literal, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo import ReturnDocument
 
@@ -11,6 +18,7 @@ from database import _get_db
 from routes.razorpay_billing import require_paid_plan
 
 
+# ── Shared Pro + rate-limit dependency ──────────────────────────────
 async def agent_user(user=Depends(require_paid_plan)):
     now = datetime.now(timezone.utc)
     bucket = f"{user['uid']}:{int(now.timestamp()) // 60}"
@@ -26,6 +34,7 @@ async def agent_user(user=Depends(require_paid_plan)):
 router = APIRouter(prefix="/api/agent", tags=["Agent Mode"])
 
 
+# ── Schemas ────────────────────────────────────────────────────────
 class Campaign(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal: Literal["Internship", "Job"]
@@ -36,18 +45,76 @@ class Campaign(BaseModel):
 
 
 class Review(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     action: Literal["approve", "skip", "edit"]
+    recipient: Optional[str] = Field(default=None, max_length=254, pattern=r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
     subject: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
     body: str = Field(min_length=1, max_length=12000)
     revision: int = Field(ge=0)
 
 
+class DraftInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    company: str = Field(min_length=2, max_length=200)
+    recipient: str = Field(max_length=254, pattern=r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
+    source: str = Field(max_length=2048, pattern=r"^https?://[^\s]+$")
+    subject: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
+    body: str = Field(min_length=1, max_length=12000)
+
+
+class ApprovalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    recipient: str = Field(max_length=254, pattern=r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
+    subject: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
+    body: str = Field(min_length=1, max_length=12000)
+
+
+class OAuthCallbackInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=2048)
+    state: str = Field(min_length=1, max_length=512)
+
+
+class CalendarEventInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=200)
+    start: str = Field(min_length=10, max_length=50)
+    end: str = Field(min_length=10, max_length=50)
+    timezone: str = Field(default="Asia/Kolkata", max_length=50)
+    guests: list[str] = Field(default_factory=list, max_length=20)
+    description: str = Field(default="", max_length=2000)
+    requestId: str = Field(default="", max_length=64)
+    reviewed: bool = Field(default=False)
+
+
+class QueueResolve(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resolution: Literal["sent", "failed"]
+
+
+class GenerateDraftInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    company: str = Field(min_length=2, max_length=200)
+    companyUrl: str = Field(default="", max_length=2048)
+    recipientName: str = Field(default="", max_length=200)
+    recipientEmail: str = Field(default="", max_length=254)
+
+
+# ── Home / Consent ─────────────────────────────────────────────────
 @router.get("/home")
 async def home(user=Depends(agent_user)):
     db = _get_db()
     consent = await db.agent_consent.find_one({"_id": user["uid"]})
-    return {"consented": bool(consent), "dailyLimit": 25}
+    from services.gmail_oauth import is_connected as gmail_connected
+    from services.calendar_integration import is_connected as cal_connected
+    from services.resume import get_resume_meta
+    return {
+        "consented": bool(consent),
+        "dailyLimit": 25,
+        "gmailConnected": await gmail_connected(user["uid"]),
+        "calendarConnected": await cal_connected(user["uid"]),
+        "resume": await get_resume_meta(user["uid"]),
+    }
 
 
 @router.post("/consent")
@@ -57,6 +124,44 @@ async def consent(user=Depends(agent_user)):
     return {"consented": True}
 
 
+# ── Résumé ─────────────────────────────────────────────────────────
+@router.post("/resume")
+async def upload_resume(file: UploadFile = File(...), user=Depends(agent_user)):
+    from services.resume import upload_resume as do_upload
+    return await do_upload(file, user["uid"])
+
+
+@router.get("/resume")
+async def get_resume(user=Depends(agent_user)):
+    from services.resume import get_resume_meta
+    meta = await get_resume_meta(user["uid"])
+    if not meta:
+        raise HTTPException(404, "No résumé uploaded.")
+    return meta
+
+
+@router.delete("/resume")
+async def delete_resume(user=Depends(agent_user)):
+    from services.resume import delete_resume as do_delete
+    if not await do_delete(user["uid"]):
+        raise HTTPException(404, "No résumé to delete.")
+    return {"deleted": True}
+
+
+# ── Company Discovery ──────────────────────────────────────────────
+@router.get("/companies")
+async def discover_companies(
+    role: str,
+    goal: str = "Internship",
+    locations: str = "Guntur",
+    user=Depends(agent_user),
+):
+    from services.company_discovery import search_companies
+    locs = [loc.strip() for loc in locations.split(",") if loc.strip()]
+    return await search_companies(role=role, locations=locs, goal=goal)
+
+
+# ── Campaigns ──────────────────────────────────────────────────────
 @router.post("/campaigns", status_code=201)
 async def create_campaign(data: Campaign, user=Depends(agent_user)):
     db = _get_db()
@@ -78,30 +183,39 @@ async def drafts(campaign: str, user=Depends(agent_user)):
     return await _get_db().agent_drafts.find({"userId": user["uid"], "campaign": campaign}).to_list(200)
 
 
-@router.post("/drafts/{identifier}/review")
-async def review(identifier: str, data: Review, user=Depends(agent_user)):
-    status = {"approve": "Approved", "edit": "Drafted", "skip": "Skipped"}[data.action]
-    now = datetime.now(timezone.utc)
-    event = {"userId": user["uid"], "action": data.action, "timestamp": now, "revision": data.revision + 1}
-    result = await _get_db().agent_drafts.update_one(
-        {"_id": identifier, "userId": user["uid"], "status": "Drafted", "revision": data.revision},
-        {"$set": {"subject": data.subject, "body": data.body, "status": status},
-         "$inc": {"revision": 1}, "$push": {"audit": event}},
-    )
-    if not result.modified_count:
-        raise HTTPException(409, "Refresh the draft before reviewing it.")
-    return {"status": status, "revision": data.revision + 1}
+# ── Draft Generation ───────────────────────────────────────────────
+@router.post("/campaigns/{campaign}/generate-draft")
+async def generate_draft_ai(campaign: str, data: GenerateDraftInput, user=Depends(agent_user)):
+    """Generate a draft using the user's résumé and campaign context."""
+    db = _get_db()
+    uid = user["uid"]
+    camp = await db.agent_campaigns.find_one({"_id": campaign, "userId": uid})
+    if not camp:
+        raise HTTPException(404, "Campaign not found.")
+
+    from services.resume import get_resume_text
+    resume_text = await get_resume_text(uid)
+    if not resume_text:
+        raise HTTPException(422, "Upload your résumé before generating drafts.")
+
+    from services.draft_generator import generate_outreach_draft
+    try:
+        return await asyncio.to_thread(
+            generate_outreach_draft,
+            resume_text=resume_text,
+            company_name=data.company,
+            company_url=data.companyUrl,
+            role=camp["role"],
+            goal=camp["goal"],
+            recipient_name=data.recipientName,
+            recipient_email=data.recipientEmail,
+            instructions=camp.get("instructions", ""),
+        )
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
-class DraftInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    company: str = Field(min_length=2, max_length=200)
-    recipient: str = Field(max_length=254, pattern=r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
-    source: str = Field(max_length=2048, pattern=r"^https?://[^\s]+$")
-    subject: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
-    body: str = Field(min_length=1, max_length=12000)
-
-
+# ── Draft CRUD & Review / Reapproval ──────────────────────────────
 @router.post("/campaigns/{campaign}/drafts", status_code=201)
 async def create_draft(campaign: str, data: DraftInput, user=Depends(agent_user)):
     db = _get_db()
@@ -110,10 +224,276 @@ async def create_draft(campaign: str, data: DraftInput, user=Depends(agent_user)
         raise HTTPException(404, "Campaign not found.")
     now = datetime.now(timezone.utc)
     draft = {
-        **data.model_dump(), "_id": uuid4().hex, "campaign": campaign,
-        "userId": uid, "revision": 0, "status": "Drafted", "createdAt": now,
+        **data.model_dump(),
+        "_id": uuid4().hex,
+        "campaign": campaign,
+        "userId": uid,
+        "revision": 0,
+        "status": "Drafted",
+        "recipientVerified": False,
+        "approvedRecipient": None,
+        "approvedSubject": None,
+        "approvedBody": None,
+        "createdAt": now,
         "audit": [{"userId": uid, "action": "drafted", "timestamp": now}],
     }
     await db.agent_drafts.insert_one(draft)
     return draft
 
+
+@router.post("/drafts/{identifier}/verify-recipient")
+async def verify_recipient(identifier: str, user=Depends(agent_user)):
+    """Explicitly mark a draft's recipient as verified by the owner."""
+    result = await _get_db().agent_drafts.update_one(
+        {"_id": identifier, "userId": user["uid"], "status": {"$in": ["Drafted", "Approved"]}},
+        {"$set": {"recipientVerified": True, "recipientVerifiedAt": datetime.now(timezone.utc)}},
+    )
+    if not result.matched_count:
+        raise HTTPException(404, "Draft not found.")
+    return {"verified": True}
+
+
+@router.post("/drafts/{identifier}/review")
+async def review(identifier: str, data: Review, user=Depends(agent_user)):
+    """Review, edit, approve, or skip a draft.
+
+    Editing an Approved draft transitions it back to Drafted and clears prior
+    approval, requiring explicit reapproval before sending.
+    """
+    db = _get_db()
+    uid = user["uid"]
+    draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid})
+    if not draft:
+        raise HTTPException(404, "Draft not found.")
+    if draft.get("revision") != data.revision:
+        raise HTTPException(409, "Refresh the draft before reviewing it.")
+    if draft.get("status") not in ("Drafted", "Approved"):
+        raise HTTPException(409, f"Draft in '{draft.get('status')}' status cannot be reviewed.")
+
+    now = datetime.now(timezone.utc)
+    new_recipient = data.recipient or draft["recipient"]
+    recipient_changed = new_recipient != draft["recipient"]
+
+    if data.action == "approve":
+        if draft["status"] != "Drafted":
+            raise HTTPException(409, "Draft is already approved.")
+        if recipient_changed or not draft.get("recipientVerified"):
+            raise HTTPException(422, "Verify the recipient before approving.")
+        next_status = "Approved"
+        set_fields = {
+            "recipient": new_recipient,
+            "subject": data.subject,
+            "body": data.body,
+            "status": next_status,
+            "approvedRecipient": new_recipient,
+            "approvedSubject": data.subject,
+            "approvedBody": data.body,
+        }
+    elif data.action == "skip":
+        if draft["status"] != "Drafted":
+            raise HTTPException(409, "Only drafted items can be skipped.")
+        next_status = "Skipped"
+        set_fields = {
+            "subject": data.subject,
+            "body": data.body,
+            "status": next_status,
+        }
+    else:  # edit
+        next_status = "Drafted"
+        set_fields = {
+            "recipient": new_recipient,
+            "subject": data.subject,
+            "body": data.body,
+            "status": next_status,
+            "approvedRecipient": None,
+            "approvedSubject": None,
+            "approvedBody": None,
+        }
+        if recipient_changed:
+            set_fields["recipientVerified"] = False
+
+    event = {
+        "userId": uid,
+        "action": data.action,
+        "timestamp": now,
+        "revision": data.revision + 1,
+    }
+    result = await db.agent_drafts.update_one(
+        {"_id": identifier, "userId": uid, "revision": data.revision},
+        {"$set": set_fields, "$inc": {"revision": 1}, "$push": {"audit": event}},
+    )
+    if not result.modified_count:
+        raise HTTPException(409, "Refresh the draft before reviewing it.")
+    return {
+        "status": next_status,
+        "revision": data.revision + 1,
+        "recipient": new_recipient,
+        "recipientVerified": set_fields.get("recipientVerified", draft.get("recipientVerified", False)),
+    }
+
+
+@router.post("/drafts/{identifier}/reapprove")
+async def reapprove(identifier: str, data: ApprovalInput, user=Depends(agent_user)):
+    """Explicitly reapprove an approved draft after inspecting final recipient and body."""
+    db = _get_db()
+    uid = user["uid"]
+    draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid, "status": {"$in": ["Approved", "Drafted"]}})
+    if not draft:
+        raise HTTPException(404, "Draft not found.")
+    if data.recipient != draft["recipient"] or not draft.get("recipientVerified"):
+        raise HTTPException(422, "Verify the recipient before approving.")
+
+    now = datetime.now(timezone.utc)
+    await db.agent_drafts.update_one(
+        {"_id": identifier, "userId": uid},
+        {"$set": {
+            "recipient": data.recipient,
+            "subject": data.subject,
+            "body": data.body,
+            "approvedRecipient": data.recipient,
+            "approvedSubject": data.subject,
+            "approvedBody": data.body,
+            "status": "Approved",
+        }, "$inc": {"revision": 1},
+         "$push": {"audit": {"userId": uid, "action": "reapproved", "timestamp": now}}},
+    )
+    return {"reapproved": True, "status": "Approved", "revision": draft["revision"] + 1}
+
+
+# ── Gmail OAuth ────────────────────────────────────────────────────
+@router.post("/gmail/connect")
+async def gmail_connect(user=Depends(agent_user)):
+    from services.gmail_oauth import create_auth_url
+    redirect_uri = os.getenv("GMAIL_OAUTH_REDIRECT_URI", "")
+    if not redirect_uri:
+        raise HTTPException(503, "Gmail OAuth redirect URI not configured.")
+    return {"authUrl": await create_auth_url(user["uid"], redirect_uri)}
+
+
+@router.post("/gmail/callback")
+async def gmail_callback(data: OAuthCallbackInput, user=Depends(agent_user)):
+    from services.gmail_oauth import exchange_code
+    redirect_uri = os.getenv("GMAIL_OAUTH_REDIRECT_URI", "")
+    return await exchange_code(user["uid"], data.code, data.state, redirect_uri)
+
+
+@router.post("/gmail/disconnect")
+async def gmail_disconnect(user=Depends(agent_user)):
+    from services.gmail_oauth import disconnect
+    await disconnect(user["uid"])
+    return {"disconnected": True}
+
+
+@router.get("/gmail/status")
+async def gmail_status(user=Depends(agent_user)):
+    from services.gmail_oauth import is_connected
+    return {"connected": await is_connected(user["uid"])}
+
+
+# ── Calendar OAuth & Events ────────────────────────────────────────
+@router.post("/calendar/connect")
+async def calendar_connect(user=Depends(agent_user)):
+    from services.calendar_integration import create_auth_url
+    redirect_uri = os.getenv("CALENDAR_OAUTH_REDIRECT_URI", "")
+    if not redirect_uri:
+        raise HTTPException(503, "Calendar OAuth redirect URI not configured.")
+    return {"authUrl": await create_auth_url(user["uid"], redirect_uri)}
+
+
+@router.post("/calendar/callback")
+async def calendar_callback(data: OAuthCallbackInput, user=Depends(agent_user)):
+    from services.calendar_integration import exchange_code
+    redirect_uri = os.getenv("CALENDAR_OAUTH_REDIRECT_URI", "")
+    return await exchange_code(user["uid"], data.code, data.state, redirect_uri)
+
+
+@router.post("/calendar/disconnect")
+async def calendar_disconnect(user=Depends(agent_user)):
+    from services.calendar_integration import disconnect
+    await disconnect(user["uid"])
+    return {"disconnected": True}
+
+
+@router.post("/calendar/events")
+async def create_calendar_event(data: CalendarEventInput, user=Depends(agent_user)):
+    if not data.reviewed:
+        raise HTTPException(422, "Review title, start/end time, timezone, and guests before creating.")
+    from services.calendar_integration import create_event
+    return await create_event(
+        user["uid"],
+        title=data.title,
+        start=data.start,
+        end=data.end,
+        timezone_name=data.timezone,
+        guests=data.guests,
+        description=data.description,
+        request_id=data.requestId or None,
+    )
+
+
+# ── Sending Queue ──────────────────────────────────────────────────
+@router.get("/queue")
+async def get_queue_items(campaign: str = "", user=Depends(agent_user)):
+    from services.send_queue import get_queue
+    return await get_queue(user["uid"], campaign or None)
+
+
+@router.post("/drafts/{identifier}/send")
+async def send_draft(identifier: str, user=Depends(agent_user)):
+    """Queue and send an approved draft via the user's connected Gmail."""
+    db = _get_db()
+    draft = await db.agent_drafts.find_one({"_id": identifier, "userId": user["uid"], "status": "Approved"})
+    if not draft:
+        raise HTTPException(404, "Approved draft not found.")
+    if not draft.get("recipientVerified"):
+        raise HTTPException(422, "Verify the recipient before sending.")
+    if (draft.get("recipient") != draft.get("approvedRecipient") or
+        draft.get("subject") != draft.get("approvedSubject") or
+        draft.get("body") != draft.get("approvedBody")):
+        raise HTTPException(409, "Draft content changed since approval. Reapprove before sending.")
+
+    from services.gmail_oauth import is_connected, send_email
+    if not await is_connected(user["uid"]):
+        raise HTTPException(422, "Connect Gmail before sending.")
+
+    from services.send_queue import enqueue, process_item
+    queued = await enqueue(
+        user["uid"],
+        draft_id=identifier,
+        campaign_id=draft["campaign"],
+        channel="email",
+        recipient=draft["recipient"],
+        subject=draft["subject"],
+        body=draft["body"],
+        idempotency_key=f"draft:{identifier}:v{draft['revision']}",
+    )
+    if queued.get("duplicate"):
+        return queued
+
+    send_result = await process_item(
+        queued["id"],
+        user["uid"],
+        lambda to, subj, body: send_email(user["uid"], to, subj, body),
+    )
+    if send_result["status"] == "sent":
+        await db.agent_drafts.update_one({"_id": identifier}, {"$set": {"status": "Sent"}})
+    return send_result
+
+
+@router.post("/queue/{item_id}/retry")
+async def retry_queue_item(item_id: str, user=Depends(agent_user)):
+    from services.gmail_oauth import is_connected, send_email
+    from services.send_queue import retry_item
+    if not await is_connected(user["uid"]):
+        raise HTTPException(422, "Connect Gmail before sending.")
+    return await retry_item(
+        item_id,
+        user["uid"],
+        lambda to, subj, body: send_email(user["uid"], to, subj, body),
+    )
+
+
+@router.post("/queue/{item_id}/resolve")
+async def resolve_queue_item(item_id: str, data: QueueResolve, user=Depends(agent_user)):
+    from services.send_queue import resolve_review
+    return await resolve_review(item_id, user["uid"], data.resolution)

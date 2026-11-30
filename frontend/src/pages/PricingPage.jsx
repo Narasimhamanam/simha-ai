@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Check, Zap, ArrowLeft, ShieldCheck, Lock, Sparkles, Loader2, Calendar } from "lucide-react";
 import API from "../services/api";
 
-export default function PricingPage({ user, usage, onBack, onLegal }) {
+export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const isPassActive = usage?.is_premium || usage?.plan === "ASTRA_7_DAY" || usage?.plan === "SIMHA_7_DAY";
@@ -56,7 +56,7 @@ export default function PricingPage({ user, usage, onBack, onLegal }) {
           <ArrowLeft size={14} /> Back to workspace
         </button>
 
-        <ProBilling user={user} onLegal={onLegal} />
+        <ProBilling user={user} onLegal={onLegal} onPaymentSuccess={onUpgrade} />
         {/* Title */}
         <div className="text-center max-w-xl mx-auto mb-10">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--primary-glow)] border border-[var(--border)] text-xs font-bold text-[var(--primary)] mb-3">
