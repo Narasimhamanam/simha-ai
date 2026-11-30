@@ -28,7 +28,6 @@ FRONTEND_BASE_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 
 
 @router.post("/create", response_model=PaymentOrderResponse)
-@router.post("/create-order", response_model=PaymentOrderResponse)
 async def create_payment_order(
     request: CheckoutRequest,
     current_user: dict = Depends(get_current_user),

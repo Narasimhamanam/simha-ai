@@ -87,6 +87,8 @@ app.add_middleware(
 # -----------------------------------
 # ROUTERS
 # -----------------------------------
+from routes.razorpay_billing import router as razorpay_router
+app.include_router(razorpay_router)
 app.include_router(payments_router)
 app.include_router(admin_router)
 app.include_router(auth_router)
