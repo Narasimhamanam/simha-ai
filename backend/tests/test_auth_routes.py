@@ -3,21 +3,11 @@ import time
 import json
 import base64
 from unittest.mock import AsyncMock, patch, MagicMock
-from routes.auth import decode_jwt_unverified, create_or_sync_session, SessionInitRequest
+from routes.auth import create_or_sync_session, SessionInitRequest
 from fastapi import HTTPException
 
 
 class TestAuthRoutes(unittest.IsolatedAsyncioTestCase):
-    def test_decode_jwt_unverified(self):
-        claims = {"sub": "uid_123", "email": "test@astra.ai", "name": "Astra Tester", "exp": int(time.time()) + 3600}
-        payload_b64 = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
-        fake_token = f"eyJhbGciOiJSUzI1NiJ9.{payload_b64}.fake_sig"
-
-        decoded = decode_jwt_unverified(fake_token)
-        self.assertEqual(decoded.get("sub"), "uid_123")
-        self.assertEqual(decoded.get("email"), "test@astra.ai")
-        self.assertEqual(decoded.get("name"), "Astra Tester")
-
     @patch("routes.auth.get_user_entitlement")
     @patch("routes.auth.get_users_collection")
     async def test_session_creation_new_user(self, mock_get_users, mock_get_entitlement):
@@ -38,9 +28,7 @@ class TestAuthRoutes(unittest.IsolatedAsyncioTestCase):
 
         res = await create_or_sync_session(
             request=req,
-            req=mock_http_req,
-            authorization=None,
-            x_user_email=None,
+            current_user={"email": req.email, "uid": "test-uid", "is_admin": False},
         )
 
         self.assertEqual(res["status"], "authenticated")
@@ -73,9 +61,7 @@ class TestAuthRoutes(unittest.IsolatedAsyncioTestCase):
 
         res = await create_or_sync_session(
             request=req,
-            req=mock_http_req,
-            authorization=None,
-            x_user_email=None,
+            current_user={"email": req.email, "uid": "test-uid", "is_admin": False},
         )
 
         self.assertEqual(res["status"], "authenticated")

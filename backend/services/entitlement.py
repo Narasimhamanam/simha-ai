@@ -129,6 +129,7 @@ async def activate_7_day_pass(
     user_email: str,
     source_payment_id: str,
     days: int = PASS_DURATION_DAYS,
+    session=None,
 ) -> Dict[str, Any]:
     """
     Grants 7-day Astra Pass to user and persists in DB.
@@ -139,7 +140,7 @@ async def activate_7_day_pass(
     users_col = get_users_collection()
     entitlements_col = get_entitlements_collection()
 
-    user = await users_col.find_one({"email": user_email}) if users_col is not None else None
+    user = await users_col.find_one({"email": user_email}, session=session) if users_col is not None else None
     base_time = now
 
     if user and user.get("access_expires_at"):
@@ -172,7 +173,7 @@ async def activate_7_day_pass(
                     "updated_at": now,
                 }
             },
-            upsert=True,
+            upsert=True, session=session,
         )
 
     if entitlements_col is not None:
@@ -185,7 +186,7 @@ async def activate_7_day_pass(
             "status": "ACTIVE",
             "source_payment_id": source_payment_id,
             "created_at": now,
-        })
+        }, session=session)
 
     days_remaining = max(1, (expires_at - now).days + (1 if (expires_at - now).seconds > 0 else 0))
 

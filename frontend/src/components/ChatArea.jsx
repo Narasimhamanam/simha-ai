@@ -10,6 +10,7 @@ import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import API from "../services/api";
+import { readEvents } from "../services/chatStream";
 import VoiceInput from "./VoiceInput";
 import SimhaCanvas3D from "./3d/SimhaCanvas3D";
 
@@ -80,6 +81,12 @@ export default function ChatArea({
   const [showAgentPicker, setShowAgentPicker] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
+  const streamController = useRef(null);
+  useEffect(() => {
+    const stop = (event) => { if (event.key === "Escape") streamController.current?.abort(); };
+    window.addEventListener("keydown", stop);
+    return () => { window.removeEventListener("keydown", stop); streamController.current?.abort(); };
+  }, [activeChatId]);
   const endRef = useRef(null);
   const fileRef = useRef(null);
   const imgRef = useRef(null);
@@ -197,6 +204,8 @@ export default function ChatArea({
     setImagePreview(null);
     if (fileRef.current) fileRef.current.value = "";
     if (imgRef.current) imgRef.current.value = "";
+    const controller = new AbortController();
+    streamController.current = controller;
     setLoading(true);
 
     try {
@@ -215,6 +224,7 @@ export default function ChatArea({
         const res = await fetch(`${baseURL}/analyze-image`, {
           method: "POST",
           headers: authHeaders,
+          signal: controller.signal,
           body: JSON.stringify({
             image_base64: img,
             prompt: text || "Describe this image in detail.",
@@ -271,9 +281,10 @@ export default function ChatArea({
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         };
 
-        const res = await fetch(`${baseURL}/stream-chat`, {
+        const res = await fetch(`${baseURL}/v1/chat/stream`, {
           method: "POST",
           headers: authHeaders,
+          signal: controller.signal,
           body: JSON.stringify({
             query: text,
             message: text,
@@ -295,26 +306,37 @@ export default function ChatArea({
           throw new Error(msg);
         }
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
         let acc = "";
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          acc += decoder.decode(value, { stream: true });
-          updateMessages((m) => {
-            const u = [...m];
-            u[u.length - 1] = {
-              role: "assistant",
-              content: acc,
-              agent: selectedAgent,
-              timestamp: new Date().toISOString(),
-            };
-            return u;
-          });
+        let frame = 0;
+        let finished = false;
+        const render = () => {
+          frame = 0;
+          const content = acc;
+          updateMessages((messages) => [
+            ...messages.slice(0, -1),
+            { ...messages.at(-1), role: "assistant", content, agent: selectedAgent },
+          ]);
+        };
+        try {
+          for await (const { event, data } of readEvents(res.body)) {
+            if (event === "error") throw new Error(data.message);
+            if (event === "done") finished = true;
+            if (event === "delta") acc += data.text;
+            if (event === "sources") {
+              const citations = new Set(data.map((s) => `[${s.filename} · p. ${s.page}]`));
+              acc += "\n\n" + [...citations].join(" ");
+            }
+            if (acc && !frame) frame = requestAnimationFrame(render);
+          }
+          if (!finished) throw new Error("Connection interrupted. Please retry.");
+        } finally {
+          cancelAnimationFrame(frame);
+          if (acc) render();
         }
       }
     } catch (e) {
+      if (e.name === "AbortError") return;
+      setErrorMessage(e.message || "Generation interrupted.");
       console.error("Simha Chat error:", e);
       updateMessages((m) => {
         const u = [...m];
@@ -751,11 +773,12 @@ export default function ChatArea({
 
               {/* Send Action */}
               <button
-                onClick={() => handleSend()}
-                disabled={(!input.trim() && !selectedFile && !selectedImage) || loading || quotaReached}
+                onClick={() => loading ? streamController.current?.abort() : handleSend()}
+                aria-label={loading ? "Stop generating" : "Send message"}
+                disabled={!loading && ((!input.trim() && !selectedFile && !selectedImage) || quotaReached)}
                 className="btn-simha !p-2 !rounded-xl disabled:opacity-30 disabled:cursor-not-allowed"
               >
-                {loading ? <Sparkles size={15} className="animate-spin" /> : <ArrowUp size={15} strokeWidth={2.5} />}
+                {loading ? <span aria-hidden="true">■</span> : <ArrowUp size={15} strokeWidth={2.5} />}
               </button>
             </div>
           </div>
