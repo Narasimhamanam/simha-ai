@@ -439,6 +439,7 @@ export default function Home() {
 
         {currentPage === "pricing" && (
           <PricingPage
+            onLegal={tab => { setLegalTab(tab); setCurrentPage("legal"); }}
             user={user}
             usage={usage}
             onBack={() => setCurrentPage("chat")}
