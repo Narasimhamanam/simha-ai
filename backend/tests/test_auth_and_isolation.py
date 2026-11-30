@@ -18,27 +18,22 @@ class TestAuthAndIsolation(unittest.TestCase):
     def tearDown(self):
         self.loop.close()
 
-    def test_get_current_user_from_header(self):
-        req = MagicMock()
-        user = self.loop.run_until_complete(
-            get_current_user(req, x_user_email="student@astra.ai")
-        )
-        self.assertEqual(user["email"], "student@astra.ai")
-        self.assertFalse(user["is_guest"])
-
-    def test_get_current_user_guest_fallback(self):
-        req = MagicMock()
-        user = self.loop.run_until_complete(
-            get_current_user(req, authorization=None, x_user_email=None)
-        )
-        self.assertEqual(user["email"], "guest@local")
-        self.assertTrue(user["is_guest"])
-
-    def test_require_authenticated_blocks_guest(self):
-        guest_user = {"email": "guest@local", "is_guest": True}
+    def test_requires_bearer(self):
         with self.assertRaises(HTTPException) as ctx:
-            self.loop.run_until_complete(require_authenticated_user(guest_user))
+            self.loop.run_until_complete(get_current_user(None))
         self.assertEqual(ctx.exception.status_code, 401)
+
+    @patch.dict("os.environ", {"FIREBASE_PROJECT_ID": "test-project"})
+    @patch("security.auth.verify_firebase_token")
+    def test_requires_verified_email(self, verify):
+        verify.return_value = {"iss": "https://securetoken.google.com/test-project",
+                               "sub": "firebase-user", "email": "student@example.org"}
+        with self.assertRaises(HTTPException) as ctx:
+            self.loop.run_until_complete(get_current_user("Bearer test"))
+        self.assertEqual(ctx.exception.status_code, 403)
+        verify.return_value["email_verified"] = True
+        user = self.loop.run_until_complete(get_current_user("Bearer test"))
+        self.assertEqual(user["uid"], "firebase-user")
 
     def test_require_admin_blocks_regular_user(self):
         regular_user = {"email": "user@example.com", "is_admin": False}

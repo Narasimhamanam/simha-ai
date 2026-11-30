@@ -116,6 +116,7 @@ class GroqProvider(BaseAIProvider):
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
+        emitted = False
         for model in self.models_to_try:
             for attempt in range(1, max_retries + 1):
                 try:
@@ -128,25 +129,16 @@ class GroqProvider(BaseAIProvider):
                     )
                     for chunk in completion:
                         delta = chunk.choices[0].delta.content
-                        if delta is not None:
+                        if delta:
+                            emitted = True
                             yield delta
                     return
-                except RateLimitError:
-                    wait = 2 ** attempt
+                except (RateLimitError, APIStatusError, APIConnectionError):
+                    if emitted:
+                        raise
                     if attempt < max_retries:
-                        time.sleep(wait)
-                    else:
-                        break
-                except (APIStatusError, APIConnectionError):
-                    if attempt < max_retries:
-                        time.sleep(1)
-                        continue
-                    break
-                except Exception as e:
-                    print(f"[GroqProvider Stream] Error on {model}: {e}")
-                    break
-
-        yield "⚠️ Simha AI service is momentarily busy. Please try again in a moment."
+                        time.sleep(2 ** attempt)
+        raise RuntimeError("No streaming model available")
 
 
 class ModelRouter:

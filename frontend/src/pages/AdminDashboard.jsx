@@ -33,11 +33,10 @@ export default function AdminDashboard({ user, onBack }) {
     setLoading(true);
     setError("");
     try {
-      const headers = user?.email ? { "X-User-Email": user.email } : {};
       const [mRes, uRes, tRes] = await Promise.all([
-        API.get("/api/admin/metrics", { headers }),
-        API.get("/api/admin/users", { headers }),
-        API.get("/api/admin/transactions", { headers }),
+        API.get("/api/admin/metrics"),
+        API.get("/api/admin/users"),
+        API.get("/api/admin/transactions"),
       ]);
       setMetrics(mRes.data);
       setUsersList(uRes.data || []);
@@ -63,11 +62,9 @@ export default function AdminDashboard({ user, onBack }) {
     if (!grantEmail) return;
     setGrantMsg("");
     try {
-      const headers = user?.email ? { "X-User-Email": user.email } : {};
       const res = await API.post(
         "/api/admin/entitlement/grant",
-        { email: grantEmail, days: Number(grantDays), reason: "Admin console manual grant" },
-        { headers }
+        { email: grantEmail, days: Number(grantDays), reason: "Admin console manual grant" }
       );
       setGrantMsg(`Successfully granted ${grantDays}-day pass to ${grantEmail}`);
       setGrantEmail("");
@@ -81,8 +78,7 @@ export default function AdminDashboard({ user, onBack }) {
     if (!orderId) return;
     setReconcilingId(orderId);
     try {
-      const headers = user?.email ? { "X-User-Email": user.email } : {};
-      const res = await API.post(`/api/admin/reconcile/${encodeURIComponent(orderId)}`, {}, { headers });
+      const res = await API.post(`/api/admin/reconcile/${encodeURIComponent(orderId)}`, {});
       alert(`Reconciliation result for ${orderId}: ${res.data.status} — ${res.data.message}`);
       fetchData();
     } catch (err) {

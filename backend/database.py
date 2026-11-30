@@ -48,7 +48,7 @@ def _get_db():
             tlsCAFile=certifi.where(),
         )
         print("Mongo DB Connected Successfully")
-    return _client[database_name]
+    return _client[f"{database_name}_verified_v1"]
 
 
 def get_chat_collection():

@@ -21,67 +21,13 @@ class SessionInitRequest(BaseModel):
     avatar: Optional[str] = None
 
 
-def decode_jwt_unverified(token: str) -> dict:
-    """
-    Safely decodes JWT payload claims without requiring third-party libraries.
-    Extracts uid, email, exp, name, picture.
-    """
-    try:
-        parts = token.split(".")
-        if len(parts) != 3:
-            return {}
-        payload_b64 = parts[1]
-        # Pad base64 if needed
-        padding = 4 - (len(payload_b64) % 4)
-        if padding != 4:
-            payload_b64 += "=" * padding
-        payload_json = base64.urlsafe_b64decode(payload_b64).decode("utf-8")
-        return json.loads(payload_json)
-    except Exception:
-        return {}
-
-
 @router.post("/session")
-async def create_or_sync_session(
-    request: SessionInitRequest,
-    req: Request,
-    authorization: Optional[str] = Header(None),
-    x_user_email: Optional[str] = Header(None),
-):
-    """
-    Establishes or syncs an authenticated session from Firebase credentials.
-    Idempotent: updates existing user or creates new user record in MongoDB.
-    Returns the user profile and current entitlement status.
-    """
-    # 1. Resolve Token & Claims
-    token = request.id_token
-    if not token and authorization and authorization.startswith("Bearer "):
-        token = authorization.split("Bearer ", 1)[1].strip()
-
-    claims = {}
-    if token:
-        claims = decode_jwt_unverified(token)
-
-    # Validate expiration if exp claim is present
-    exp = claims.get("exp")
-    if exp and exp < time.time() - 300: # 5 min grace for clock skew
-        raise HTTPException(status_code=401, detail="Firebase token has expired. Please refresh session.")
-
-    email = (
-        claims.get("email")
-        or request.email
-        or x_user_email
-        or ""
-    ).strip().lower()
-
-    if not email or "@" not in email:
-        raise HTTPException(status_code=400, detail="A valid user email is required to establish session.")
-
-    uid = claims.get("sub") or claims.get("user_id") or email
-    name = claims.get("name") or request.name or email.split("@")[0]
-    avatar = claims.get("picture") or request.avatar or ""
-
-    is_admin = email in ADMIN_EMAILS
+async def create_or_sync_session(request: SessionInitRequest, current_user: dict = Depends(get_current_user)):
+    email = current_user["email"]
+    uid = current_user["uid"]
+    name = current_user.get("name") or request.name or email.split("@")[0]
+    avatar = current_user.get("picture") or request.avatar or ""
+    is_admin = current_user["is_admin"]
 
     # 2. Sync with MongoDB users collection
     users_col = get_users_collection()

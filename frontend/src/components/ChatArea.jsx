@@ -210,7 +210,6 @@ export default function ChatArea({
         const authHeaders = {
           "Content-Type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(user?.email ? { "X-User-Email": user.email } : {}),
         };
 
         const res = await fetch(`${baseURL}/analyze-image`, {
@@ -270,7 +269,6 @@ export default function ChatArea({
         const authHeaders = {
           "Content-Type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(user?.email ? { "X-User-Email": user.email } : {}),
         };
 
         const res = await fetch(`${baseURL}/stream-chat`, {

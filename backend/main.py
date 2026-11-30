@@ -1,5 +1,6 @@
 import os
 import asyncio
+import httpx
 import base64
 import datetime
 from contextlib import asynccontextmanager
@@ -76,10 +77,10 @@ app = FastAPI(
 # -----------------------------------
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"https?://.*",
+    allow_origins=[origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "").split(",") if origin.strip()],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # -----------------------------------
@@ -109,10 +110,9 @@ async def ping():
 
 @app.get("/health")
 async def health():
-    db_ok = get_chat_collection() is not None
+    
     return {
         "status": "healthy",
-        "database": "connected" if db_ok else "unavailable",
         "version": "3.0.0",
     }
 
@@ -122,7 +122,10 @@ async def health():
 # -----------------------------------
 @app.get("/user-credits/{email}")
 @app.get("/user-usage/{email}")
-async def fetch_user_usage(email: str):
+async def fetch_user_usage(email: str, user: dict = Depends(get_current_user)):
+    if email.strip().lower() != user["email"]:
+        raise HTTPException(404, "Account not found.")
+    email = user["email"]
     """Returns combined entitlement and daily usage stats for the user."""
     summary = await get_usage_summary(email)
     # Return backward-compatible fields along with new SaaS metrics
@@ -132,7 +135,10 @@ async def fetch_user_usage(email: str):
 
 
 @app.get("/user-entitlement/{email}")
-async def fetch_user_entitlement(email: str):
+async def fetch_user_entitlement(email: str, user: dict = Depends(get_current_user)):
+    if email.strip().lower() != user["email"]:
+        raise HTTPException(404, "Account not found.")
+    email = user["email"]
     """Returns active pass and expiration details for the user."""
     return await get_user_entitlement(email)
 
@@ -140,14 +146,31 @@ async def fetch_user_entitlement(email: str):
 # -----------------------------------
 # SIMHA AI CHAT (STREAMING)
 # -----------------------------------
+def owned(identifier, user):
+    if not identifier or not ObjectId.is_valid(identifier):
+        raise HTTPException(400, "Invalid resource identifier.")
+    return {"_id": ObjectId(identifier), "user_email": user["email"]}
+
+
+async def require_document(identifier, user):
+    query = owned(identifier, user)
+    collection = get_documents_collection()
+    if collection is None:
+        raise HTTPException(503, "Document storage is unavailable.")
+    if not await collection.find_one(query, {"_id": 1}):
+        raise HTTPException(404, "Document not found.")
+
+
 @app.post("/stream-chat")
 @app.post("/streamchat")
 @app.post("/api/streamchat")
-async def stream_chat(request: ChatRequest, req: Request):
+async def stream_chat(request: ChatRequest, req: Request, user: dict = Depends(get_current_user)):
     rate_limit_check(req)
 
-    user_id = request.user_id or "guest"
+    user_id = user["email"]
     chat_id = request.chat_id
+    if request.doc_id or request.file_name or request.doc_context:
+        await require_document(request.doc_id, user)
 
     # Resolve message from query or direct message
     message = None
@@ -176,16 +199,20 @@ async def stream_chat(request: ChatRequest, req: Request):
         collection = get_chat_collection()
         if collection is not None:
             try:
-                doc = await collection.find_one({"_id": ObjectId(chat_id)})
-                if doc and doc.get("messages"):
+                doc = await collection.find_one(owned(chat_id, user))
+                if not doc:
+                    raise HTTPException(404, "Chat not found.")
+                if doc.get("messages"):
                     raw_msgs = doc["messages"][-40:]
                     for i in range(0, len(raw_msgs) - 1, 2):
                         u = raw_msgs[i]
                         a = raw_msgs[i + 1] if i + 1 < len(raw_msgs) else None
                         if u.get("role") == "user" and a and a.get("role") == "assistant":
                             history.append({"user": u["content"], "assistant": a["content"]})
+            except HTTPException:
+                raise
             except Exception:
-                pass
+                raise HTTPException(503, "Chat history unavailable.")
 
     if not history and user_id in conversation_memory:
         history = conversation_memory[user_id][-20:]
@@ -207,22 +234,21 @@ async def stream_chat(request: ChatRequest, req: Request):
                     if sources:
                         citation_lines = "\n\n**Sources:**\n" + "\n".join([f"• `{s['filename']}` — Page {s.get('page', 1)}" for s in sources])
                         response_text += citation_lines
+                    if not response_text:
+                        raise ValueError("Empty document answer")
+                    full_response = response_text
+                    yield response_text
                 else:
-                    response_text = await loop.run_in_executor(
-                        None, lambda: route_query(message, history, stream=False)
-                    )
-                if not response_text:
-                    response_text = "No response from Simha AI. Please retry."
+                    from starlette.concurrency import iterate_in_threadpool
 
-            chunk_size = 12
-            for i in range(0, len(response_text), chunk_size):
-                chunk = response_text[i : i + chunk_size]
-                full_response += chunk
-                yield chunk
-                await asyncio.sleep(0.01)
+                    upstream = await asyncio.to_thread(route_query, message, history, stream=True)
+                    async for delta in iterate_in_threadpool(iter(upstream)):
+                        if delta:
+                            full_response += delta
+                            yield delta
         except Exception as exc:
             err_msg = "Simha AI is momentarily processing high volume. Please try again."
-            full_response = err_msg
+            full_response = ""
             yield err_msg
             print(f"[Simha Stream] Error: {exc}")
         finally:
@@ -243,7 +269,7 @@ async def stream_chat(request: ChatRequest, req: Request):
                     if collection is not None:
                         try:
                             await collection.update_one(
-                                {"_id": ObjectId(chat_id)},
+                                owned(chat_id, user),
                                 {
                                     "$push": {
                                         "messages": {
@@ -264,9 +290,9 @@ async def stream_chat(request: ChatRequest, req: Request):
 
 @app.post("/chat")
 @app.post("/api/chat")
-async def chat_endpoint(request: ChatRequest, req: Request):
+async def chat_endpoint(request: ChatRequest, req: Request, user: dict = Depends(get_current_user)):
     rate_limit_check(req)
-    user_id = request.user_id or "guest"
+    user_id = user["email"]
 
     message = request.query or request.message
     if not message:
@@ -290,9 +316,9 @@ async def chat_endpoint(request: ChatRequest, req: Request):
 # SIMHA VISION (IMAGE ANALYSIS)
 # -----------------------------------
 @app.post("/analyze-image")
-async def analyze_image(request: ImageAnalysisRequest, req: Request):
+async def analyze_image(request: ImageAnalysisRequest, req: Request, user: dict = Depends(get_current_user)):
     rate_limit_check(req)
-    user_email = request.user_email or "guest"
+    user_email = user["email"]
 
     if not request.image_base64:
         raise HTTPException(status_code=400, detail="image_base64 is required.")
@@ -406,9 +432,9 @@ async def analyze_image(request: ImageAnalysisRequest, req: Request):
 # -----------------------------------
 @app.post("/generate-email")
 @app.post("/generate-email-draft")
-async def generate_email(request: EmailDraftRequest, req: Request):
+async def generate_email(request: EmailDraftRequest, req: Request, user: dict = Depends(get_current_user)):
     rate_limit_check(req)
-    user_email = request.user_email or "guest"
+    user_email = user["email"]
 
     if not request.prompt or not request.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt is required.")
@@ -435,9 +461,9 @@ async def generate_email(request: EmailDraftRequest, req: Request):
 # SIMHA RESEARCH: URL SUMMARIZER
 # -----------------------------------
 @app.post("/summarize-url")
-async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request):
+async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request, user: dict = Depends(get_current_user)):
     rate_limit_check(req)
-    user_email = request.user_email or "guest"
+    user_email = user["email"]
 
     if not request.url or not request.url.startswith("http"):
         raise HTTPException(status_code=400, detail="A valid HTTP/HTTPS URL is required.")
@@ -456,9 +482,9 @@ async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request):
 # SIMHA PRODUCTIVITY: CALENDAR
 # -----------------------------------
 @app.post("/generate-calendar-event")
-async def generate_calendar_endpoint(request: CalendarEventRequest, req: Request):
+async def generate_calendar_endpoint(request: CalendarEventRequest, req: Request, user: dict = Depends(get_current_user)):
     rate_limit_check(req)
-    user_email = request.user_email or "guest"
+    user_email = user["email"]
 
     if not request.prompt or not request.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt is required.")
@@ -478,10 +504,12 @@ async def generate_calendar_endpoint(request: CalendarEventRequest, req: Request
 # -----------------------------------
 @app.post("/upload-pdf")
 async def upload_pdf(
+    user: dict = Depends(get_current_user),
     file: UploadFile = File(...),
     user_email: str = Form(""),
     chat_id: str = Form(""),
 ):
+    user_email = user["email"]
     ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md", ".csv", ".rst"}
     import uuid
     from pathlib import Path as _Path
@@ -489,7 +517,7 @@ async def upload_pdf(
     # Check quota for document processing
     await check_user_quota(user_email or "guest", request_type="document")
 
-    content = await file.read()
+    content = await file.read(MAX_DOC_SIZE_BYTES + 1)
     file_size = len(content)
 
     if file_size > MAX_DOC_SIZE_BYTES:
@@ -506,7 +534,7 @@ async def upload_pdf(
         )
 
     # Collision-safe filename: uuid4 prefix keeps concurrent uploads isolated
-    safe_name = f"{uuid.uuid4().hex}_{file.filename}"
+    safe_name = f"{uuid.uuid4().hex}{ext}"
     os.makedirs("uploads", exist_ok=True)
     file_path = os.path.join("uploads", safe_name)
     with open(file_path, "wb") as buffer:
@@ -561,7 +589,10 @@ async def upload_pdf(
 
 
 @app.get("/get-documents/{user_email}")
-async def get_documents(user_email: str):
+async def get_documents(user_email: str, user: dict = Depends(get_current_user)):
+    if user_email.strip().lower() != user["email"]:
+        raise HTTPException(404, "Account not found.")
+    user_email = user["email"]
     docs_collection = get_documents_collection()
     if docs_collection is None:
         return []
@@ -583,19 +614,19 @@ async def get_documents(user_email: str):
 
 
 @app.delete("/delete-document/{doc_id}")
-async def delete_document(doc_id: str):
+async def delete_document(doc_id: str, user: dict = Depends(get_current_user)):
     docs_collection = get_documents_collection()
     if docs_collection is None:
         raise HTTPException(status_code=500, detail="Database not configured")
-    try:
-        await docs_collection.delete_one({"_id": ObjectId(doc_id)})
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    result = await docs_collection.delete_one(owned(doc_id, user))
+    if not result.deleted_count:
+        raise HTTPException(404, "Document not found.")
     return {"message": "Document removed from Simha Docs"}
 
 
 @app.post("/ask-pdf")
-async def ask_pdf_question(request: ChatRequest):
+async def ask_pdf_question(request: ChatRequest, user: dict = Depends(get_current_user)):
+    await require_document(request.doc_id, user)
     question = request.message or request.query
     if not question:
         raise HTTPException(status_code=400, detail="Question is required.")
@@ -607,13 +638,13 @@ async def ask_pdf_question(request: ChatRequest):
 # CHAT SESSION MANAGEMENT
 # -----------------------------------
 @app.post("/create-chat")
-async def create_chat(request: CreateChatRequest):
+async def create_chat(request: CreateChatRequest, user: dict = Depends(get_current_user)):
     collection = get_chat_collection()
     if collection is None:
         raise HTTPException(status_code=500, detail="MongoDB not configured")
 
     new_chat = {
-        "user_email": request.user_email,
+        "user_email": user["email"],
         "title": request.title,
         "messages": [],
         "created_at": datetime.datetime.now(datetime.timezone.utc),
@@ -624,7 +655,10 @@ async def create_chat(request: CreateChatRequest):
 
 
 @app.get("/get-chats/{user_email}")
-async def get_chats(user_email: str):
+async def get_chats(user_email: str, user: dict = Depends(get_current_user)):
+    if user_email.strip().lower() != user["email"]:
+        raise HTTPException(404, "Account not found.")
+    user_email = user["email"]
     collection = get_chat_collection()
     if collection is None:
         return []
@@ -650,28 +684,30 @@ async def get_chats(user_email: str):
 
 
 @app.post("/save-message")
-async def save_message(request: MessageRequest):
+async def save_message(request: MessageRequest, user: dict = Depends(get_current_user)):
     collection = get_chat_collection()
     if collection is None:
         raise HTTPException(status_code=500, detail="MongoDB not configured")
 
-    await collection.update_one(
-        {"_id": ObjectId(request.chat_id)},
+    result = await collection.update_one(
+        owned(request.chat_id, user),
         {
             "$push": {"messages": {"role": request.role, "content": request.content}},
             "$set": {"updated_at": datetime.datetime.now(datetime.timezone.utc)},
         },
     )
+    if not result.matched_count:
+        raise HTTPException(404, "Chat not found.")
     return {"message": "Message saved"}
 
 
 @app.patch("/rename-chat/{chat_id}")
-async def rename_chat(chat_id: str, request: RenameChatRequest):
+async def rename_chat(chat_id: str, request: RenameChatRequest, user: dict = Depends(get_current_user)):
     collection = get_chat_collection()
     if collection is None:
         raise HTTPException(status_code=500, detail="MongoDB not configured")
-    await collection.update_one(
-        {"_id": ObjectId(chat_id)},
+    result = await collection.update_one(
+        owned(chat_id, user),
         {
             "$set": {
                 "title": request.title,
@@ -679,13 +715,17 @@ async def rename_chat(chat_id: str, request: RenameChatRequest):
             }
         },
     )
+    if not result.matched_count:
+        raise HTTPException(404, "Chat not found.")
     return {"message": "Chat renamed"}
 
 
 @app.delete("/delete-chat/{chat_id}")
-async def delete_chat(chat_id: str):
+async def delete_chat(chat_id: str, user: dict = Depends(get_current_user)):
     collection = get_chat_collection()
     if collection is None:
         raise HTTPException(status_code=500, detail="MongoDB not configured")
-    await collection.delete_one({"_id": ObjectId(chat_id)})
+    result = await collection.delete_one(owned(chat_id, user))
+    if not result.deleted_count:
+        raise HTTPException(404, "Chat not found.")
     return {"message": "Chat deleted"}

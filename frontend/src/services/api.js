@@ -14,20 +14,8 @@ const API = axios.create({
 // Automatically attaches fresh Firebase ID token and user email headers
 API.interceptors.request.use(
   async (config) => {
-    try {
-      const currentUser = auth?.currentUser;
-      if (currentUser) {
-        const token = await currentUser.getIdToken();
-        if (token) {
-          config.headers["Authorization"] = `Bearer ${token}`;
-        }
-        if (currentUser.email) {
-          config.headers["X-User-Email"] = currentUser.email;
-        }
-      }
-    } catch {
-      // Non-blocking: proceed with existing headers
-    }
+    const user = auth.currentUser;
+    if (user) config.headers.Authorization = `Bearer ${await user.getIdToken()}`;
     return config;
   },
   (error) => Promise.reject(error)
