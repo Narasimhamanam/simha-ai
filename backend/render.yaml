@@ -23,6 +23,8 @@ services:
         value: sandbox
       - key: CASHFREE_API_VERSION
         value: 2023-08-01
+      - key: FIREBASE_PROJECT_ID
+        sync: false
       - key: ADMIN_EMAILS
         sync: false
       - key: BACKEND_URL

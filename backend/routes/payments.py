@@ -38,7 +38,7 @@ async def create_payment_order(
     The amount is strictly server-controlled (99.00 INR).
     Never trusts client-supplied pricing.
     """
-    email = request.email or current_user.get("email")
+    email = current_user["email"]
     if not email or email in ["guest", "guest@local"]:
         raise HTTPException(
             status_code=401,
@@ -77,7 +77,7 @@ async def create_payment_order(
 
 
 @router.get("/status/{order_id}", response_model=PaymentStatusResponse)
-async def check_payment_status(order_id: str):
+async def check_payment_status(order_id: str, current_user: dict = Depends(require_authenticated_user)):
     """
     Server-side verification of payment state with Cashfree.
     Never trusts frontend state or client claims of payment success.
@@ -88,6 +88,7 @@ async def check_payment_status(order_id: str):
         raise HTTPException(status_code=500, detail="Database unavailable")
 
     payment = await payments_col.find_one({
+        "user_id": current_user["email"],
         "$or": [
             {"order_id": order_id},
             {"link_id": order_id},

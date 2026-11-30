@@ -1,85 +1,48 @@
+import asyncio
 import os
-from typing import Optional
-from fastapi import Request, HTTPException, Depends, Header
+from functools import lru_cache
+
+import cachecontrol
+import requests
+from fastapi import Depends, Header, HTTPException
+from google.auth import exceptions
+from google.auth.transport.requests import Request
+from google.oauth2.id_token import verify_firebase_token
 from services.entitlement import get_user_entitlement
 from dotenv import load_dotenv
 
 load_dotenv()
-
-ADMIN_EMAILS = [
-    email.strip().lower()
-    for email in os.getenv("ADMIN_EMAILS", "admin@astra.ai,narasimhamanam@gmail.com").split(",")
-    if email.strip()
-]
+ADMIN_EMAILS = {email.strip().lower() for email in os.getenv("ADMIN_EMAILS", "").split(",") if email.strip()}
 
 
-async def get_current_user(
-    request: Request,
-    authorization: Optional[str] = Header(None),
-    x_user_email: Optional[str] = Header(None),
-) -> dict:
-    """
-    Resolves caller identity from Headers.
-    Supports Bearer token extraction and authenticated email headers.
-    """
-    email = None
-
-    # Check X-User-Email header first (sent by frontend client)
-    if x_user_email and "@" in x_user_email:
-        email = x_user_email.strip().lower()
-
-    # Check Authorization header (Firebase ID token or Bearer email)
-    elif authorization and authorization.startswith("Bearer "):
-        token = authorization.split("Bearer ", 1)[1].strip()
-        if "@" in token:
-            email = token.lower()
-        else:
-            # Decode JWT payload
-            try:
-                parts = token.split(".")
-                if len(parts) == 3:
-                    import base64, json, time
-                    p_b64 = parts[1]
-                    pad = 4 - (len(p_b64) % 4)
-                    if pad != 4:
-                        p_b64 += "=" * pad
-                    claims = json.loads(base64.urlsafe_b64decode(p_b64).decode("utf-8"))
-                    exp = claims.get("exp")
-                    if not exp or exp >= time.time() - 300:
-                        email = claims.get("email", "").strip().lower()
-            except Exception:
-                pass
-
-    # Fallback to body/query params if request has json payload
-    if not email:
-        try:
-            # Non-blocking peek if already read
-            pass
-        except Exception:
-            pass
-
-    # Default to guest if no credentials provided
-    if not email:
-        email = "guest@local"
-
-    is_admin = email in ADMIN_EMAILS
-    return {
-        "email": email,
-        "is_guest": email in ["guest", "guest@local"],
-        "is_admin": is_admin,
-    }
+@lru_cache(maxsize=1)
+def certificate_transport():
+    return Request(session=cachecontrol.CacheControl(requests.Session()))
 
 
-async def require_authenticated_user(
-    current_user: dict = Depends(get_current_user),
-) -> dict:
-    """Ensures the caller is an authenticated user."""
-    if current_user.get("is_guest"):
-        raise HTTPException(
-            status_code=401,
-            detail="Authentication required. Please sign in to Simha AI.",
-        )
-    return current_user
+async def get_current_user(authorization: str | None = Header(None)) -> dict:
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(401, "Sign in to Simha AI.")
+    project = os.getenv("FIREBASE_PROJECT_ID")
+    if not project:
+        raise HTTPException(503, "Firebase authentication is not configured.")
+    try:
+        claims = await asyncio.to_thread(verify_firebase_token, token, certificate_transport(), project)
+    except exceptions.TransportError:
+        raise HTTPException(503, "Firebase verification temporarily unavailable.")
+    except (ValueError, exceptions.GoogleAuthError):
+        raise HTTPException(401, "Invalid or expired sign-in token.")
+    if claims.get("iss") != f"https://securetoken.google.com/{project}" or not claims.get("sub"):
+        raise HTTPException(401, "Invalid sign-in token.")
+    email = (claims.get("email") or "").strip().lower()
+    if not email or claims.get("email_verified") is not True:
+        raise HTTPException(403, "Verify your email address and sign in again.")
+    return {"email": email, "uid": claims["sub"], "is_guest": False, "is_admin": email in ADMIN_EMAILS,
+            "name": claims.get("name"), "picture": claims.get("picture")}
+
+
+require_authenticated_user = get_current_user
 
 
 async def require_active_premium(

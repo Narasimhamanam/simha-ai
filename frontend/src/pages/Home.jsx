@@ -20,6 +20,7 @@ import {
   signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signOut,
   onAuthStateChanged,
@@ -213,15 +214,7 @@ export default function Home() {
 
         // Establish backend session with Firebase ID token (non-blocking)
         try {
-          const token = await u.getIdToken();
-          if (token) {
-            API.defaults.headers.common["Authorization"] = `Bearer ${token}`;
-          }
-          API.defaults.headers.common["X-User-Email"] = u.email;
-
           API.post("/api/auth/session", {
-            id_token: token,
-            email: u.email,
             name: u.displayName,
             avatar: u.photoURL,
           })
@@ -251,8 +244,6 @@ export default function Home() {
         setChats([{ id: initialWorkspaceId, title: "New Workspace", messages: [] }]);
         setActiveChatId(initialWorkspaceId);
         setAuthLoading(false);
-        delete API.defaults.headers.common["X-User-Email"];
-        delete API.defaults.headers.common["Authorization"];
       }
     });
 
@@ -277,11 +268,18 @@ export default function Home() {
   };
 
   const handleEmailLogin = async (email, password) => {
-    await signInWithEmailAndPassword(auth, email.trim(), password);
+    const { user } = await signInWithEmailAndPassword(auth, email.trim(), password);
+    if (!user.emailVerified) {
+      await signOut(auth);
+      throw new Error("Verify your email before signing in.");
+    }
   };
 
   const handleEmailSignup = async (email, password) => {
-    await createUserWithEmailAndPassword(auth, email.trim(), password);
+    const { user } = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    await sendEmailVerification(user);
+    await signOut(auth);
+    window.alert("Check your inbox to verify your email, then sign in.");
   };
 
   const handlePasswordReset = async (email) => {
