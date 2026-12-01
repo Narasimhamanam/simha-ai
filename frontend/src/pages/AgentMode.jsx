@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import API from "../services/api";
 
 const locations = ["Guntur", "Vijayawada", "Amaravati"];
@@ -42,20 +42,26 @@ export default function AgentMode({ navigate }) {
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
 
+  const callbackRequest = useRef(null);
+  const [attempt, setAttempt] = useState(0);
+
   const loadWorkspace = useCallback(async (signal) => {
     const { data } = await API.get("/api/agent/home", { signal });
-    const [campRes, queueRes] = await Promise.all([
+    if (signal.aborted) return;
+    setAccess("available");
+    setConsented(Boolean(data.consented));
+    setResumeMeta(data.resume || null);
+    setGmailConnected(Boolean(data.gmailConnected));
+    setCalendarConnected(Boolean(data.calendarConnected));
+    const results = await Promise.allSettled([
       API.get("/api/agent/campaigns", { signal }),
       API.get("/api/agent/queue", { signal }),
     ]);
-    if (!signal?.aborted) {
-      setConsented(Boolean(data.consented));
-      setResumeMeta(data.resume || null);
-      setGmailConnected(Boolean(data.gmailConnected));
-      setCalendarConnected(Boolean(data.calendarConnected));
-      setCampaigns(campRes.data || []);
-      setQueue(queueRes.data || []);
-      setAccess("available");
+    if (signal.aborted) return;
+    if (results[0].status === "fulfilled") setCampaigns(results[0].value.data || []);
+    if (results[1].status === "fulfilled") setQueue(results[1].value.data || []);
+    if (results.some(result => result.status === "rejected")) {
+      setError("Could not load campaigns or the sending queue.");
     }
   }, []);
 
@@ -67,13 +73,25 @@ export default function AgentMode({ navigate }) {
     const oauthKind = params.get("oauth");
 
     (async () => {
-      try {
-        if (code && state && (oauthKind === "gmail" || oauthKind === "calendar")) {
-          const endpoint = oauthKind === "gmail" ? "/api/agent/gmail/callback" : "/api/agent/calendar/callback";
-          await API.post(endpoint, { code, state }, { signal: controller.signal });
-          window.history.replaceState({}, "", window.location.pathname);
-          setStatusMsg(`${oauthKind === "gmail" ? "Gmail" : "Google Calendar"} connected.`);
+      if (oauthKind === "gmail" || oauthKind === "calendar") {
+        const service = oauthKind === "gmail" ? "Gmail" : "Google Calendar";
+        try {
+          if (!code || !state || params.has("error")) throw new Error("Incomplete authorization");
+          callbackRequest.current ??= API.post(`/api/agent/${oauthKind}/callback`, { code, state });
+          await callbackRequest.current;
+          if (!controller.signal.aborted) setStatusMsg(`${service} connected.`);
+        } catch {
+          if (!controller.signal.aborted) setError(`Could not connect ${service}. Use Connect to try again.`);
+        } finally {
+          if (!controller.signal.aborted) {
+            const url = new URL(window.location.href);
+            for (const key of ["oauth", "code", "state", "scope", "authuser", "prompt", "error", "error_description", "hd"]) url.searchParams.delete(key);
+            window.history.replaceState(window.history.state, "", url);
+          }
         }
+      }
+      if (controller.signal.aborted) return;
+      try {
         await loadWorkspace(controller.signal);
       } catch (err) {
         if (!controller.signal.aborted) {
@@ -83,7 +101,7 @@ export default function AgentMode({ navigate }) {
     })();
 
     return () => controller.abort();
-  }, [loadWorkspace]);
+  }, [loadWorkspace, attempt]);
 
   async function run(operation, successText = "") {
     setBusy(true);
@@ -336,7 +354,7 @@ export default function AgentMode({ navigate }) {
 
         {access === "loading" && <p role="status">Checking Pro access.</p>}
         {access === "error" && (
-          <p role="alert">Could not check Pro access. Reopen Agent Mode to retry.</p>
+          <p role="alert">Could not check Pro access. <button className="btn-ghost" onClick={() => setAttempt(value => value + 1)}>Retry access check</button></p>
         )}
         {access === "locked" && (
           <section className="rounded-2xl border border-[var(--border)] p-6 space-y-3">
