@@ -24,7 +24,9 @@ def orders():
 
 
 def credentials():
-    """Return Test Mode credentials only.  Rejects live keys."""
+    """Select provider credentials using the explicit deployment mode."""
+    if os.getenv("RAZORPAY_LIVE_MODE", "").lower() == "true":
+        return live_credentials()
     key = os.getenv("RAZORPAY_KEY_ID", "")
     secret = os.getenv("RAZORPAY_KEY_SECRET")
     if not key.startswith("rzp_test_") or not secret:
@@ -33,16 +35,7 @@ def credentials():
 
 
 def live_credentials():
-    """Return Live Mode credentials.  Fail-closed: rejects test keys and missing values.
-
-    This function is NOT called by any route yet — it exists solely as the
-    production-mode hook.  Live billing must be explicitly enabled by:
-      1. Setting RAZORPAY_KEY_ID to a rzp_live_* key
-      2. Setting RAZORPAY_KEY_SECRET to the corresponding live secret
-      3. Setting RAZORPAY_WEBHOOK_SECRET to the live webhook secret
-      4. Setting RAZORPAY_LIVE_MODE=true
-    Until RAZORPAY_LIVE_MODE=true, all checkout routes use test credentials.
-    """
+    """Require a matching live key pair and a configured webhook secret."""
     if os.getenv("RAZORPAY_LIVE_MODE", "").lower() != "true":
         raise HTTPException(503, "Live billing is not enabled.")
     key = os.getenv("RAZORPAY_KEY_ID", "")
