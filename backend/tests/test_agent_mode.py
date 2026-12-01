@@ -60,6 +60,10 @@ def _matches(doc, filt):
                 return False
             if "$gte" in v and (val is None or val < v["$gte"]):
                 return False
+            if "$lt" in v and (val is None or val >= v["$lt"]):
+                return False
+            if "$lte" in v and (val is None or val > v["$lte"]):
+                return False
             if "$in" in v and val not in v["$in"]:
                 return False
         else:
@@ -170,6 +174,9 @@ class FakeDB:
         self.gmail_oauth = FakeCollection()
         self.calendar_oauth = FakeCollection()
         self.calendar_events = FakeCollection()
+        self.agent_suppressions = FakeCollection()
+        self.agent_templates = FakeCollection()
+        self.agent_daily_caps = FakeCollection()
         self.razorpay_orders = FakeCollection()
         self.users = FakeCollection()
 
@@ -221,7 +228,8 @@ class TestProGatingAndOwnerIsolation(unittest.TestCase):
              patch("routes.agent_mode._get_db", return_value=self.db), \
              patch("services.gmail_oauth._get_db", return_value=self.db), \
              patch("services.calendar_integration._get_db", return_value=self.db), \
-             patch("services.resume._get_db", return_value=self.db):
+             patch("services.resume._get_db", return_value=self.db), \
+             patch("services.send_queue._get_db", return_value=self.db):
             # Alice consents, creates campaign + draft
             self.current_user = {"uid": "alice", "email": "alice@example.com", "is_admin": False, "is_guest": False}
             self.assertEqual(self.client.post("/api/agent/consent").status_code, 200)
@@ -499,12 +507,237 @@ class TestEncryptionResumeCalendarAndDiscovery(unittest.TestCase):
             self.assertEqual(res["eventId"], "gcal_1")
 
     def test_production_mode_is_fail_closed(self):
-        from routes.razorpay_billing import live_credentials
+        from routes.razorpay_billing import credentials, live_credentials
         with patch.dict(os.environ, {"RAZORPAY_LIVE_MODE": "false", "RAZORPAY_KEY_ID": "rzp_live_x",
                                      "RAZORPAY_KEY_SECRET": "s", "RAZORPAY_WEBHOOK_SECRET": "w"}):
             with self.assertRaises(HTTPException) as ctx:
                 live_credentials()
             self.assertEqual(ctx.exception.status_code, 503)
+
+        # Missing webhook secret or mismatched test key in live mode fails closed
+        with patch.dict(os.environ, {"RAZORPAY_LIVE_MODE": "true", "RAZORPAY_KEY_ID": "rzp_live_x",
+                                     "RAZORPAY_KEY_SECRET": "s", "RAZORPAY_WEBHOOK_SECRET": ""}):
+            with self.assertRaises(HTTPException) as ctx:
+                credentials()
+            self.assertEqual(ctx.exception.status_code, 503)
+
+        with patch.dict(os.environ, {"RAZORPAY_LIVE_MODE": "true", "RAZORPAY_KEY_ID": "rzp_test_x",
+                                     "RAZORPAY_KEY_SECRET": "s", "RAZORPAY_WEBHOOK_SECRET": "w"}):
+            with self.assertRaises(HTTPException) as ctx:
+                credentials()
+            self.assertEqual(ctx.exception.status_code, 503)
+
+
+class TestOAuthFailClosedAndEmailAutomation(unittest.TestCase):
+    def setUp(self):
+        self.db = FakeDB()
+        now = datetime.now(timezone.utc)
+        self.user = {"uid": "buyer_uid", "email": "buyer@rvrjc.ac.in", "is_admin": False, "is_guest": False}
+        self.db.razorpay_orders.docs.append({
+            "_id": "order_pro", "userId": "buyer_uid", "status": "captured",
+            "amount": 19900, "currency": "INR", "days": 30,
+            "currentPeriodEnd": now + timedelta(days=20),
+        })
+        self.db.agent_consent.docs.append({"_id": "buyer_uid", "timestamp": now, "version": 1})
+        self.db.agent_campaigns.docs.append({"_id": "camp1", "userId": "buyer_uid", "role": "SWE", "goal": "Internship"})
+        app.dependency_overrides[get_current_user] = lambda: self.user
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def test_oauth_fails_closed_when_secret_key_missing(self):
+        with patch("routes.razorpay_billing._get_db", return_value=self.db), \
+             patch("routes.agent_mode._get_db", return_value=self.db), \
+             patch("services.gmail_oauth._get_db", return_value=self.db), \
+             patch("services.calendar_integration._get_db", return_value=self.db), \
+             patch.dict(os.environ, {
+                 "SECRET_KEY": "",
+                 "GOOGLE_OAUTH_CLIENT_ID": "cid",
+                 "GOOGLE_OAUTH_CLIENT_SECRET": "csec",
+                 "GMAIL_OAUTH_REDIRECT_URI": "https://app.test/?oauth=gmail",
+                 "CALENDAR_OAUTH_REDIRECT_URI": "https://app.test/?oauth=calendar",
+             }):
+            r1 = self.client.post("/api/agent/gmail/connect")
+            self.assertEqual(r1.status_code, 503)
+            self.assertIn("SECRET_KEY", r1.json()["detail"])
+
+            r2 = self.client.post("/api/agent/gmail/callback", json={"code": "c1", "state": "buyer_uid:s1"})
+            self.assertEqual(r2.status_code, 503)
+
+            r3 = self.client.post("/api/agent/calendar/connect")
+            self.assertEqual(r3.status_code, 503)
+
+    def test_gmail_oauth_stores_encrypted_token_and_preserves_uid_entitlement(self):
+        import base64 as _b64
+        payload_b64 = _b64.urlsafe_b64encode(json.dumps({"email": "different.sender@gmail.com"}).encode()).decode().rstrip("=")
+        fake_id_token = f"hdr.{payload_b64}.sig"
+
+        mock_resp = MagicMock(status_code=200, json=lambda: {
+            "access_token": "acc_123",
+            "refresh_token": "refresh_secret_xyz",
+            "id_token": fake_id_token,
+        })
+        mock_http = AsyncMock()
+        mock_http.post.return_value = mock_resp
+
+        with patch("routes.razorpay_billing._get_db", return_value=self.db), \
+             patch("routes.agent_mode._get_db", return_value=self.db), \
+             patch("services.gmail_oauth._get_db", return_value=self.db), \
+             patch("services.calendar_integration._get_db", return_value=self.db), \
+             patch("services.resume._get_db", return_value=self.db), \
+             patch("services.send_queue._get_db", return_value=self.db), \
+             patch("services.gmail_oauth.httpx.AsyncClient") as mock_cls, \
+             patch.dict(os.environ, {
+                 "SECRET_KEY": "strong-staging-test-key-32-bytes-ok",
+                 "GOOGLE_OAUTH_CLIENT_ID": "cid",
+                 "GOOGLE_OAUTH_CLIENT_SECRET": "csec",
+                 "GMAIL_OAUTH_REDIRECT_URI": "https://app.test/?oauth=gmail",
+             }):
+            mock_cls.return_value.__aenter__.return_value = mock_http
+            conn = self.client.post("/api/agent/gmail/connect")
+            self.assertEqual(conn.status_code, 200)
+            pending_state = self.db.gmail_oauth.docs[0]["state"]
+
+            cb = self.client.post("/api/agent/gmail/callback", json={"code": "auth_code_1", "state": pending_state})
+            self.assertEqual(cb.status_code, 200)
+            self.assertEqual(cb.json()["email"], "different.sender@gmail.com")
+
+            # Encrypted token stored; never returned by /home or /gmail/status
+            token_doc = next(d for d in self.db.gmail_oauth.docs if d["_id"] == "tokens:buyer_uid")
+            self.assertNotEqual(token_doc["refreshToken"], "refresh_secret_xyz")
+            home = self.client.get("/api/agent/home").json()
+            self.assertTrue(home["gmailConnected"])
+            self.assertEqual(home["gmailEmail"], "different.sender@gmail.com")
+            self.assertNotIn("refresh_secret_xyz", json.dumps(home))
+
+            # Replaying same state/code fails cleanly (pending state consumed)
+            replay = self.client.post("/api/agent/gmail/callback", json={"code": "auth_code_1", "state": pending_state})
+            self.assertEqual(replay.status_code, 400)
+
+    def test_suppression_templates_followups_worker_and_daily_ist_cap(self):
+        with patch("routes.razorpay_billing._get_db", return_value=self.db), \
+             patch("routes.agent_mode._get_db", return_value=self.db), \
+             patch("services.send_queue._get_db", return_value=self.db), \
+             patch("services.gmail_oauth._get_db", return_value=self.db), \
+             patch("services.calendar_integration._get_db", return_value=self.db), \
+             patch("services.resume._get_db", return_value=self.db):
+            # 1. Suppression blocks draft creation
+            self.assertEqual(self.client.post("/api/agent/suppressions", json={"email": "blocked@co.test"}).status_code, 201)
+            blocked = self.client.post("/api/agent/campaigns/camp1/drafts", json={
+                "company": "Co", "recipient": "blocked@co.test",
+                "source": "https://co.test", "subject": "Hi", "body": "Body",
+            })
+            self.assertEqual(blocked.status_code, 422)
+
+            # 2. Templates CRUD
+            tpl = self.client.post("/api/agent/templates", json={
+                "name": "Intro", "subject": "SWE at {{company}}", "body": "Hi {{recipientName}}",
+            })
+            self.assertEqual(tpl.status_code, 201)
+            self.assertEqual(len(self.client.get("/api/agent/templates").json()), 1)
+
+            # 3. Draft -> verify -> approve -> schedule -> due worker processes it
+            self.db.gmail_oauth.docs.append({"_id": "tokens:buyer_uid", "refreshToken": "enc"})
+            draft = self.client.post("/api/agent/campaigns/camp1/drafts", json={
+                "company": "Co", "recipient": "ok@co.test",
+                "source": "https://co.test", "subject": "SWE", "body": "Pitch",
+            }).json()
+            did = draft["_id"]
+            self.assertEqual(self.client.post(f"/api/agent/drafts/{did}/verify-recipient").status_code, 200)
+            self.assertEqual(self.client.post(f"/api/agent/drafts/{did}/review", json={
+                "action": "approve", "subject": "SWE", "body": "Pitch", "revision": 0,
+            }).status_code, 200)
+
+            past_due = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+            sched = self.client.post(f"/api/agent/drafts/{did}/schedule", json={"scheduledFor": past_due})
+            self.assertEqual(sched.status_code, 200)
+            self.assertEqual(sched.json()["status"], "scheduled")
+
+            with patch("services.gmail_oauth.send_email", new_callable=AsyncMock) as mock_send:
+                mock_send.return_value = {"messageId": "msg_sched_1", "sent": True}
+                res = self.client.post("/api/agent/queue/process-due").json()
+                self.assertEqual(res["processed"], 1)
+                self.assertEqual(res["results"][0]["status"], "sent")
+
+            # 4. Follow-up draft starts in Drafted & requires verification + approval
+            fu = self.client.post(f"/api/agent/drafts/{did}/follow-up", json={})
+            self.assertEqual(fu.status_code, 201)
+            self.assertEqual(fu.json()["status"], "Drafted")
+            self.assertFalse(fu.json()["recipientVerified"])
+
+            # 5. Atomic shared 25/day IST cap rejects 26th reservation
+            from services.send_queue import DAILY_SEND_LIMIT, reserve_daily_ist_cap
+            loop = asyncio.new_event_loop()
+            try:
+                # 1 send already recorded above; fill remaining 24
+                for _ in range(DAILY_SEND_LIMIT - 1):
+                    loop.run_until_complete(reserve_daily_ist_cap("buyer_uid"))
+                with self.assertRaises(HTTPException) as cap_err:
+                    loop.run_until_complete(reserve_daily_ist_cap("buyer_uid"))
+                self.assertEqual(cap_err.exception.status_code, 429)
+            finally:
+                loop.close()
+
+
+class TestPublicPageSecurityAndRobots(unittest.TestCase):
+    def setUp(self):
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+
+    def tearDown(self):
+        self.loop.close()
+
+    def test_private_ip_blocked(self):
+        from agents.public_page import fetch_public_page
+        with patch.object(self.loop, "getaddrinfo", new_callable=AsyncMock) as mock_dns:
+            mock_dns.return_value = [(2, 1, 6, "", ("127.0.0.1", 80))]
+            with self.assertRaises(ValueError):
+                self.loop.run_until_complete(fetch_public_page("https://internal.test/secret"))
+
+    def test_robots_disallow_blocked_and_size_limit_enforced(self):
+        from agents.public_page import fetch_public_page
+
+        def make_stream(status_code, chunks, headers=None):
+            ctx = AsyncMock()
+            resp = MagicMock()
+            resp.status_code = status_code
+            resp.is_redirect = status_code in (301, 302)
+            resp.headers = headers or {"content-type": "text/html"}
+            resp.raise_for_status = MagicMock()
+
+            async def aiter_raw():
+                for c in chunks:
+                    yield c
+
+            resp.aiter_raw = aiter_raw
+            ctx.__aenter__.return_value = resp
+            return ctx
+
+        with patch.object(self.loop, "getaddrinfo", new_callable=AsyncMock) as mock_dns, \
+             patch("agents.public_page.httpx.AsyncClient") as mock_cls:
+            mock_dns.return_value = [(2, 1, 6, "", ("93.184.216.34", 443))]
+            mock_client = MagicMock()
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(return_value=False)
+
+            # Case 1: robots.txt disallows /private
+            mock_client.stream.side_effect = [
+                make_stream(200, [b"User-agent: *\nDisallow: /private\n"]),
+            ]
+            mock_cls.return_value = mock_client
+            with self.assertRaises(ValueError) as r_err:
+                self.loop.run_until_complete(fetch_public_page("https://example.com/private/doc"))
+            self.assertIn("robots.txt", str(r_err.exception))
+
+            # Case 2: exceeds 1 MB limit
+            mock_client.stream.side_effect = [
+                make_stream(404, [b""]),
+                make_stream(200, [b"a" * 600_000, b"b" * 500_000], {"content-type": "text/html"}),
+            ]
+            with self.assertRaises(ValueError) as sz_err:
+                self.loop.run_until_complete(fetch_public_page("https://example.com/large"))
+            self.assertIn("download limit", str(sz_err.exception))
 
 
 if __name__ == "__main__":

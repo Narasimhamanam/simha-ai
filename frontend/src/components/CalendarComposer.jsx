@@ -42,8 +42,15 @@ export default function CalendarComposer({ profile, onClose, credits, fetchCredi
     try {
       const res = await API.post("/generate-calendar-event", { prompt: prompt.trim(), sender_name: profile?.nickname || "", user_email: profile?.email || "" });
       setEvent(res.data); setAttendeeInput(res.data.attendees?.join(", ") || ""); setStep(STEP.DRAFT);
-    } catch { setErrorMsg("AI couldn't parse your scheduling request."); setStep(STEP.ERROR); }
-    finally { setGenerating(false); if (fetchCredits) fetchCredits(); }
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      if (detail?.code === "PLAN_REQUIRED") {
+        setErrorMsg("Simha Pro is required for AI Scheduler. Open Simha Pro in the sidebar to upgrade.");
+      } else {
+        setErrorMsg(typeof detail === "string" ? detail : detail?.message || "AI couldn't parse your scheduling request.");
+      }
+      setStep(STEP.ERROR);
+    } finally { setGenerating(false); if (fetchCredits) fetchCredits(); }
   };
 
   const handleCreateEvent = async (token) => {

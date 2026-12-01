@@ -91,6 +91,7 @@ async def get_user_entitlement(email: str) -> Dict[str, Any]:
                         "$set": {
                             "plan": "FREE",
                             "subscription_status": "EXPIRED",
+                            "is_pro": False,
                             "updated_at": now,
                         }
                     },

@@ -1,6 +1,7 @@
 import Appearance from "../ui/Appearance";
 import { useState } from "react";
 import { Settings, User, Mail, Camera, Check, Shield, Cpu, Sparkles, Zap, Crown } from "lucide-react";
+import { formatInr, usePlans } from "../config/plans";
 
 export default function SettingsPage({
   
@@ -12,6 +13,7 @@ export default function SettingsPage({
 }) {
   const [tab, setTab] = useState("profile");
   const [saved, setSaved] = useState(false);
+  const plans = usePlans();
 
   const handleSave = () => {
     if (profile?.email) {
@@ -35,7 +37,7 @@ export default function SettingsPage({
   const tabs = [
     { id: "appearance", label: "Appearance", icon: Settings },
     { id: "profile", label: "Profile", icon: User },
-    { id: "pass", label: "Simha Pass & Plan", icon: Zap },
+    { id: "pass", label: "Simha Pro & Plan", icon: Zap },
     { id: "account", label: "Security", icon: Shield },
     { id: "model", label: "AI Architecture", icon: Cpu },
   ];
@@ -109,7 +111,7 @@ export default function SettingsPage({
                     <p className="text-[11px] text-[var(--muted)]">{profile?.email || ""}</p>
                     {isPro && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--primary-glow)] text-[var(--primary)] mt-1 border border-[var(--border)]">
-                        <Crown size={10} /> 7-Day Pass Active
+                        <Crown size={10} /> Simha Pro Active
                       </span>
                     )}
                   </div>
@@ -153,13 +155,13 @@ export default function SettingsPage({
                             : "bg-text/10 text-[var(--text)]"
                         }`}
                       >
-                        {isPro ? "Simha 7-Day Pass" : "Simha Free"}
+                        {isPro ? "Simha Pro" : "Simha Free"}
                       </span>
                     </div>
                     <p className="text-xs text-[var(--muted)]">
                       {isPro
-                        ? `Your pass expires in ${daysRemaining || 7} days. Higher message limits and premium features are active.`
-                        : "Limited to 10 daily messages and 2 documents. Upgrade for 100 daily messages and complete multi-agent access."}
+                        ? `${daysRemaining > 0 ? `Your Pro access expires in ${daysRemaining} days.` : "Your Pro access is active."} Agent Mode, 100 daily messages, and 20 daily documents are unlocked.`
+                        : `Limited to 10 daily messages and 2 documents. Upgrade to ${plans.monthly.name} (${formatInr(plans.monthly.amount)} / ${plans.monthly.days} days) or ${plans.yearly.name} (${formatInr(plans.yearly.amount)} / ${plans.yearly.days} days).`}
                     </p>
                   </div>
 
@@ -167,7 +169,7 @@ export default function SettingsPage({
                     onClick={onNavigateToPricing}
                     className="btn-simha self-start sm:self-auto text-xs font-bold shrink-0"
                   >
-                    {isPro ? "Renew Pass — ₹99" : "Get 7-Day Pass — ₹99"}
+                    {isPro ? "View Billing & Plan" : `Upgrade — From ${formatInr(plans.monthly.amount)}`}
                   </button>
                 </div>
               </div>

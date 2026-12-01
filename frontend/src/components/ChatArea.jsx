@@ -301,7 +301,7 @@ export default function ChatArea({
           const err = await res.json().catch(() => ({}));
           const msg = err.detail?.message || err.detail || "Streaming error.";
           if (res.status === 402) {
-            setErrorMessage("Daily usage limit reached. Upgrade to the Simha 7-Day Pass for 100 daily messages.");
+            setErrorMessage("Daily usage limit reached. Upgrade to Simha Pro for 100 daily messages.");
           }
           throw new Error(msg);
         }
@@ -380,7 +380,7 @@ export default function ChatArea({
             onClick={onNavigateToPricing}
             className="btn-simha !py-1 !px-3 text-[11px] font-bold"
           >
-            Get 7-Day Pass — ₹99
+            Upgrade to Simha Pro
           </button>
         </div>
       )}
@@ -667,7 +667,7 @@ export default function ChatArea({
               onKeyDown={onKeyDown}
               placeholder={
                 quotaReached
-                  ? "Daily message limit reached. Upgrade to Simha Pass for 100/day."
+                  ? "Daily message limit reached. Upgrade to Simha Pro for 100/day."
                   : `Ask ${agentObj.label}...`
               }
               disabled={quotaReached}

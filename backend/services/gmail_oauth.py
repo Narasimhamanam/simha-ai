@@ -10,6 +10,7 @@ OAuth state is bound to the Firebase uid to prevent cross-account attacks.
 Refresh tokens are encrypted at rest using services.encryption.
 """
 import base64
+import json
 import os
 import secrets
 from datetime import datetime, timezone
@@ -20,23 +21,48 @@ import httpx
 from fastapi import HTTPException
 
 from database import _get_db
-from services.encryption import decrypt_token, encrypt_token
+from services.encryption import _derive_key, decrypt_token, encrypt_token
 
-GMAIL_SCOPES = "https://www.googleapis.com/auth/gmail.send"
+GMAIL_SCOPES = "https://www.googleapis.com/auth/gmail.send openid email"
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
+USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userinfo"
 
 
 class UncertainSendError(Exception):
     """Raised when provider delivery outcome cannot be confirmed (timeout/network/5xx)."""
 
 
+def _ensure_encryption_key() -> None:
+    try:
+        _derive_key()
+    except RuntimeError as exc:
+        raise HTTPException(
+            503,
+            "Token encryption is not configured on this server (missing SECRET_KEY).",
+        ) from exc
+
+
 def _oauth_config() -> tuple[str, str]:
+    _ensure_encryption_key()
     client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "")
     client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "")
     if not client_id or not client_secret:
         raise HTTPException(503, "Gmail OAuth is not configured on this server.")
     return client_id, client_secret
+
+
+def _email_from_id_token(id_token: str) -> str:
+    """Decode email claim from Google OAuth id_token payload (received over HTTPS from TOKEN_ENDPOINT)."""
+    if not id_token or "." not in id_token:
+        return ""
+    try:
+        payload_b64 = id_token.split(".")[1]
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(padded.encode()).decode("utf-8"))
+        return (claims.get("email") or "").strip().lower()
+    except Exception:
+        return ""
 
 
 def _oauth_col():
@@ -79,6 +105,7 @@ async def exchange_code(uid: str, code: str, state: str, redirect_uri: str) -> d
     pending = await col.find_one({"_id": f"pending:{uid}"})
     if not pending or pending.get("state") != state or not state.startswith(f"{uid}:"):
         raise HTTPException(400, "Invalid OAuth state. Try reconnecting Gmail.")
+    await col.delete_one({"_id": f"pending:{uid}"})
 
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.post(TOKEN_ENDPOINT, data={
@@ -88,25 +115,44 @@ async def exchange_code(uid: str, code: str, state: str, redirect_uri: str) -> d
             "redirect_uri": pending.get("redirect_uri") or redirect_uri,
             "grant_type": "authorization_code",
         })
-    if resp.status_code != 200:
-        raise HTTPException(502, "Google token exchange failed.")
-    tokens = resp.json()
+        if resp.status_code != 200:
+            raise HTTPException(502, "Google token exchange failed.")
+        tokens = resp.json()
 
-    refresh = tokens.get("refresh_token")
-    if not refresh:
-        raise HTTPException(400, "No refresh token received. Revoke app access in Google Account and retry.")
+        refresh = tokens.get("refresh_token")
+        existing = await col.find_one({"_id": f"tokens:{uid}"})
+        if not refresh and not (existing and existing.get("refreshToken")):
+            raise HTTPException(400, "No refresh token received. Revoke app access in Google Account and retry.")
+
+        connected_email = _email_from_id_token(tokens.get("id_token", ""))
+        if not connected_email and tokens.get("access_token"):
+            try:
+                info_resp = await client.get(
+                    USERINFO_ENDPOINT,
+                    headers={"Authorization": f"Bearer {tokens['access_token']}"},
+                )
+                if info_resp.status_code == 200:
+                    connected_email = (info_resp.json().get("email") or "").strip().lower()
+            except httpx.HTTPError:
+                connected_email = ""
+        if not connected_email and existing:
+            connected_email = existing.get("email", "")
+
+    set_fields = {
+        "scope": GMAIL_SCOPES,
+        "connectedAt": datetime.now(timezone.utc),
+    }
+    if connected_email:
+        set_fields["email"] = connected_email
+    if refresh:
+        set_fields["refreshToken"] = encrypt_token(refresh)
 
     await col.update_one(
         {"_id": f"tokens:{uid}"},
-        {"$set": {
-            "refreshToken": encrypt_token(refresh),
-            "scope": GMAIL_SCOPES,
-            "connectedAt": datetime.now(timezone.utc),
-        }},
+        {"$set": set_fields},
         upsert=True,
     )
-    await col.delete_one({"_id": f"pending:{uid}"})
-    return {"connected": True}
+    return {"connected": True, "email": connected_email}
 
 
 async def _get_access_token(uid: str) -> str:
@@ -165,6 +211,16 @@ async def is_connected(uid: str) -> bool:
     col = _oauth_col()
     doc = await col.find_one({"_id": f"tokens:{uid}"}, {"_id": 1})
     return doc is not None
+
+
+async def get_connection_status(uid: str) -> dict:
+    """Return Gmail connection flag and non-secret connected email address."""
+    col = _oauth_col()
+    doc = await col.find_one({"_id": f"tokens:{uid}"}, {"refreshToken": 0})
+    return {
+        "connected": doc is not None,
+        "email": (doc or {}).get("email", ""),
+    }
 
 
 async def disconnect(uid: str) -> bool:

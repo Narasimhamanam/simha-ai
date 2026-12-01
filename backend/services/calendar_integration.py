@@ -17,7 +17,7 @@ import httpx
 from fastapi import HTTPException
 
 from database import _get_db
-from services.encryption import decrypt_token, encrypt_token
+from services.encryption import _derive_key, decrypt_token, encrypt_token
 
 CALENDAR_SCOPES = "https://www.googleapis.com/auth/calendar.events"
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -26,7 +26,18 @@ CALENDAR_API = "https://www.googleapis.com/calendar/v3"
 EMAIL_RE = re.compile(r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
 
 
+def _ensure_encryption_key() -> None:
+    try:
+        _derive_key()
+    except RuntimeError as exc:
+        raise HTTPException(
+            503,
+            "Token encryption is not configured on this server (missing SECRET_KEY).",
+        ) from exc
+
+
 def _oauth_config() -> tuple[str, str]:
+    _ensure_encryption_key()
     client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "")
     client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "")
     if not client_id or not client_secret:
@@ -81,6 +92,7 @@ async def exchange_code(uid: str, code: str, state: str, redirect_uri: str) -> d
     pending = await col.find_one({"_id": f"pending:{uid}"})
     if not pending or pending.get("state") != state or not state.startswith(f"{uid}:"):
         raise HTTPException(400, "Invalid OAuth state. Try reconnecting Calendar.")
+    await col.delete_one({"_id": f"pending:{uid}"})
 
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.post(TOKEN_ENDPOINT, data={
@@ -94,19 +106,22 @@ async def exchange_code(uid: str, code: str, state: str, redirect_uri: str) -> d
         raise HTTPException(502, "Google token exchange failed.")
     tokens = resp.json()
     refresh = tokens.get("refresh_token")
-    if not refresh:
+    existing = await col.find_one({"_id": f"tokens:{uid}"})
+    if not refresh and not (existing and existing.get("refreshToken")):
         raise HTTPException(400, "No refresh token received. Revoke app access and retry.")
+
+    set_fields = {
+        "scope": CALENDAR_SCOPES,
+        "connectedAt": datetime.now(timezone.utc),
+    }
+    if refresh:
+        set_fields["refreshToken"] = encrypt_token(refresh)
 
     await col.update_one(
         {"_id": f"tokens:{uid}"},
-        {"$set": {
-            "refreshToken": encrypt_token(refresh),
-            "scope": CALENDAR_SCOPES,
-            "connectedAt": datetime.now(timezone.utc),
-        }},
+        {"$set": set_fields},
         upsert=True,
     )
-    await col.delete_one({"_id": f"pending:{uid}"})
     return {"connected": True}
 
 

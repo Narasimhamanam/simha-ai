@@ -125,8 +125,13 @@ export default function EmailComposer({ profile, onClose, credits, fetchCredits,
       setStep(STEP.DRAFT);
     } catch (err) {
       console.error("Email generation error:", err);
-      const detail = err.response?.data?.detail || err.message || "Email generation failed.";
-      setErrorMsg(typeof detail === "string" ? detail : "AI couldn't draft your email. Please try again.");
+      const detail = err.response?.data?.detail;
+      if (detail?.code === "PLAN_REQUIRED") {
+        setErrorMsg("Simha Pro is required for Email Composer. Open Simha Pro in the sidebar to upgrade.");
+      } else {
+        const msg = typeof detail === "string" ? detail : detail?.message || err.message || "Email generation failed.";
+        setErrorMsg(msg);
+      }
       setStep(STEP.ERROR);
     } finally {
       setGenerating(false);

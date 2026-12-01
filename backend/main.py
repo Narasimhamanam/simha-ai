@@ -59,11 +59,35 @@ MAX_IMAGE_SIZE_BYTES = int(os.getenv("MAX_IMAGE_SIZE_MB", "20")) * 1024 * 1024
 groq_semaphore = asyncio.Semaphore(10)
 
 
+async def _queue_worker_loop(stop_event: asyncio.Event):
+    """Background worker processing due scheduled email automation jobs."""
+    from services.send_queue import process_due_jobs
+    while not stop_event.is_set():
+        try:
+            await process_due_jobs()
+        except Exception as exc:
+            print(f"[QueueWorker] Pass error: {exc}")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=30.0)
+        except asyncio.TimeoutError:
+            continue
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: ensure database indexes
+    # Startup: ensure database indexes and start background queue worker
     await ensure_indexes()
-    yield
+    stop_event = asyncio.Event()
+    worker_task = asyncio.create_task(_queue_worker_loop(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        worker_task.cancel()
+        try:
+            await worker_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
@@ -459,6 +483,8 @@ async def summarize_url_endpoint(request: SummarizeUrlRequest, req: Request, use
         result = await summarize_url(request.url)
         receipt["used"] = True
         return result
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"URL summarization failed: {str(exc)}")
 

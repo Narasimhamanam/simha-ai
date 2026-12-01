@@ -70,6 +70,12 @@ async def provider(method, path, **kwargs):
             raise HTTPException(502, "Razorpay could not confirm this request.")
 
 
+@router.get("/api/payments/plans")
+async def list_plans():
+    """Public single source of truth for subscription plan prices and durations."""
+    return {"plans": plans}
+
+
 @router.post("/api/payments/create-order")
 async def create_order(data: OrderInput, user=Depends(get_current_user)):
     plan = plans.get(data.plan)
@@ -77,10 +83,11 @@ async def create_order(data: OrderInput, user=Depends(get_current_user)):
         raise HTTPException(422, "Choose an available plan.")
     collection = orders()
     receipt = uuid4().hex
+    mode = "live" if os.getenv("RAZORPAY_LIVE_MODE", "").lower() == "true" else "test"
     payload = {"amount": plan["amount"], "currency": "INR", "receipt": receipt}
     order = await provider("POST", "orders", json=payload)
     await collection.insert_one({**payload, "_id": order["id"], "userId": user["uid"],
-                                 "userEmail": user["email"],
+                                 "userEmail": user["email"], "mode": mode,
                                  "plan": data.plan, "days": plan["days"], "status": "created",
                                  "createdAt": datetime.now(timezone.utc)})
     return {"order_id": order["id"], "key_id": credentials()[0], **payload}
@@ -151,7 +158,10 @@ async def webhook(request: Request):
 
 
 async def active_subscription(uid):
+    live = os.getenv("RAZORPAY_LIVE_MODE", "").lower() == "true"
+    mode_filter = {"mode": "live"} if live else {"mode": {"$ne": "live"}}
     return await orders().find_one({"userId": uid, "status": "captured",
+                                    **mode_filter,
                                     "currentPeriodEnd": {"$gt": datetime.now(timezone.utc)}},
                                    sort=[("currentPeriodEnd", -1)])
 

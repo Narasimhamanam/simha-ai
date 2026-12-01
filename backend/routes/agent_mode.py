@@ -100,18 +100,48 @@ class GenerateDraftInput(BaseModel):
     recipientEmail: str = Field(default="", max_length=254)
 
 
+class SuppressionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    email: str = Field(max_length=254, pattern=r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
+    reason: str = Field(default="manual", max_length=120)
+
+
+class TemplateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=2, max_length=80)
+    subject: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
+    body: str = Field(min_length=1, max_length=12000)
+
+
+class ScheduleSendInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scheduledFor: str = Field(min_length=10, max_length=50)
+
+
+class FollowUpInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    subject: str = Field(default="", max_length=200)
+    body: str = Field(default="", max_length=12000)
+
+
 # ── Home / Consent ─────────────────────────────────────────────────
 @router.get("/home")
 async def home(user=Depends(agent_user)):
     db = _get_db()
     consent = await db.agent_consent.find_one({"_id": user["uid"]})
-    from services.gmail_oauth import is_connected as gmail_connected
+    from services.gmail_oauth import get_connection_status as gmail_status_fn
     from services.calendar_integration import is_connected as cal_connected
     from services.resume import get_resume_meta
+    from services.send_queue import get_daily_cap_status
+    gmail_info = await gmail_status_fn(user["uid"])
+    daily_cap = await get_daily_cap_status(user["uid"])
     return {
         "consented": bool(consent),
-        "dailyLimit": 25,
-        "gmailConnected": await gmail_connected(user["uid"]),
+        "dailyLimit": daily_cap["limit"],
+        "dailyUsed": daily_cap["used"],
+        "dailyRemaining": daily_cap["remaining"],
+        "gmailConnected": gmail_info["connected"],
+        "gmailEmail": gmail_info["email"],
         "calendarConnected": await cal_connected(user["uid"]),
         "resume": await get_resume_meta(user["uid"]),
     }
@@ -222,6 +252,9 @@ async def create_draft(campaign: str, data: DraftInput, user=Depends(agent_user)
     uid = user["uid"]
     if not await db.agent_campaigns.find_one({"_id": campaign, "userId": uid}):
         raise HTTPException(404, "Campaign not found.")
+    from services.send_queue import is_suppressed
+    if await is_suppressed(uid, data.recipient):
+        raise HTTPException(422, f"Recipient {data.recipient.strip().lower()} is on your suppression list.")
     now = datetime.now(timezone.utc)
     draft = {
         **data.model_dump(),
@@ -279,6 +312,9 @@ async def review(identifier: str, data: Review, user=Depends(agent_user)):
             raise HTTPException(409, "Draft is already approved.")
         if recipient_changed or not draft.get("recipientVerified"):
             raise HTTPException(422, "Verify the recipient before approving.")
+        from services.send_queue import is_suppressed
+        if await is_suppressed(uid, new_recipient):
+            raise HTTPException(422, f"Recipient {new_recipient.lower()} is on your suppression list.")
         next_status = "Approved"
         set_fields = {
             "recipient": new_recipient,
@@ -342,6 +378,9 @@ async def reapprove(identifier: str, data: ApprovalInput, user=Depends(agent_use
         raise HTTPException(404, "Draft not found.")
     if data.recipient != draft["recipient"] or not draft.get("recipientVerified"):
         raise HTTPException(422, "Verify the recipient before approving.")
+    from services.send_queue import is_suppressed
+    if await is_suppressed(uid, data.recipient):
+        raise HTTPException(422, f"Recipient {data.recipient.lower()} is on your suppression list.")
 
     now = datetime.now(timezone.utc)
     await db.agent_drafts.update_one(
@@ -386,8 +425,8 @@ async def gmail_disconnect(user=Depends(agent_user)):
 
 @router.get("/gmail/status")
 async def gmail_status(user=Depends(agent_user)):
-    from services.gmail_oauth import is_connected
-    return {"connected": await is_connected(user["uid"])}
+    from services.gmail_oauth import get_connection_status
+    return await get_connection_status(user["uid"])
 
 
 # ── Calendar OAuth & Events ────────────────────────────────────────
@@ -497,3 +536,139 @@ async def retry_queue_item(item_id: str, user=Depends(agent_user)):
 async def resolve_queue_item(item_id: str, data: QueueResolve, user=Depends(agent_user)):
     from services.send_queue import resolve_review
     return await resolve_review(item_id, user["uid"], data.resolution)
+
+
+# ── Suppression List, Templates, Follow-ups, & Scheduled Sends ─────
+@router.get("/suppressions")
+async def list_suppressions(user=Depends(agent_user)):
+    rows = await _get_db().agent_suppressions.find({"userId": user["uid"]}).sort("createdAt", -1).to_list(200)
+    return [{"email": r["email"], "reason": r.get("reason", "manual"), "createdAt": r.get("createdAt")} for r in rows]
+
+
+@router.post("/suppressions", status_code=201)
+async def add_suppression(data: SuppressionInput, user=Depends(agent_user)):
+    email = data.email.strip().lower()
+    now = datetime.now(timezone.utc)
+    await _get_db().agent_suppressions.update_one(
+        {"userId": user["uid"], "email": email},
+        {"$set": {"reason": data.reason, "updatedAt": now}, "$setOnInsert": {"_id": uuid4().hex, "createdAt": now}},
+        upsert=True,
+    )
+    return {"email": email, "reason": data.reason}
+
+
+@router.delete("/suppressions/{email}")
+async def remove_suppression(email: str, user=Depends(agent_user)):
+    res = await _get_db().agent_suppressions.delete_one({"userId": user["uid"], "email": email.strip().lower()})
+    if not res.deleted_count:
+        raise HTTPException(404, "Suppressed recipient not found.")
+    return {"deleted": True}
+
+
+@router.get("/templates")
+async def list_templates(user=Depends(agent_user)):
+    return await _get_db().agent_templates.find({"userId": user["uid"]}).sort("createdAt", -1).to_list(100)
+
+
+@router.post("/templates", status_code=201)
+async def create_template(data: TemplateInput, user=Depends(agent_user)):
+    now = datetime.now(timezone.utc)
+    row = {**data.model_dump(), "_id": uuid4().hex, "userId": user["uid"], "createdAt": now}
+    await _get_db().agent_templates.insert_one(row)
+    return row
+
+
+@router.delete("/templates/{template_id}")
+async def delete_template(template_id: str, user=Depends(agent_user)):
+    res = await _get_db().agent_templates.delete_one({"_id": template_id, "userId": user["uid"]})
+    if not res.deleted_count:
+        raise HTTPException(404, "Template not found.")
+    return {"deleted": True}
+
+
+@router.post("/drafts/{identifier}/follow-up", status_code=201)
+async def create_follow_up_draft(identifier: str, data: FollowUpInput, user=Depends(agent_user)):
+    db = _get_db()
+    uid = user["uid"]
+    parent = await db.agent_drafts.find_one({"_id": identifier, "userId": uid})
+    if not parent:
+        raise HTTPException(404, "Source draft not found.")
+    from services.send_queue import is_suppressed
+    if await is_suppressed(uid, parent["recipient"]):
+        raise HTTPException(422, f"Recipient {parent['recipient'].lower()} is on your suppression list.")
+
+    now = datetime.now(timezone.utc)
+    subject = data.subject or f"Re: {parent['subject']}"
+    body = data.body or (
+        f"Hello,\n\nI wanted to follow up briefly on my earlier note regarding {parent['company']}. "
+        "Please let me know if there is a convenient time to connect.\n\nBest regards,"
+    )
+    follow_up = {
+        "_id": uuid4().hex,
+        "campaign": parent["campaign"],
+        "userId": uid,
+        "parentDraftId": identifier,
+        "sequence": int(parent.get("sequence", 1)) + 1,
+        "company": parent["company"],
+        "recipient": parent["recipient"],
+        "source": parent["source"],
+        "subject": subject[:200],
+        "body": body[:12000],
+        "revision": 0,
+        "status": "Drafted",
+        "recipientVerified": False,
+        "approvedRecipient": None,
+        "approvedSubject": None,
+        "approvedBody": None,
+        "createdAt": now,
+        "audit": [{"userId": uid, "action": "follow_up_drafted", "timestamp": now}],
+    }
+    await db.agent_drafts.insert_one(follow_up)
+    return follow_up
+
+
+@router.post("/drafts/{identifier}/schedule")
+async def schedule_draft_send(identifier: str, data: ScheduleSendInput, user=Depends(agent_user)):
+    db = _get_db()
+    uid = user["uid"]
+    draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid, "status": "Approved"})
+    if not draft:
+        raise HTTPException(404, "Approved draft not found.")
+    if not draft.get("recipientVerified"):
+        raise HTTPException(422, "Verify the recipient before scheduling.")
+    if (draft.get("recipient") != draft.get("approvedRecipient") or
+        draft.get("subject") != draft.get("approvedSubject") or
+        draft.get("body") != draft.get("approvedBody")):
+        raise HTTPException(409, "Draft content changed since approval. Reapprove before scheduling.")
+
+    try:
+        scheduled_dt = datetime.fromisoformat(data.scheduledFor.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(422, "Provide a valid ISO 8601 date/time for scheduled send.") from exc
+    if scheduled_dt.tzinfo is None:
+        scheduled_dt = scheduled_dt.replace(tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    scheduled_utc = scheduled_dt.astimezone(timezone.utc)
+
+    from services.gmail_oauth import is_connected
+    if not await is_connected(uid):
+        raise HTTPException(422, "Connect Gmail before scheduling sends.")
+
+    from services.send_queue import enqueue
+    return await enqueue(
+        uid,
+        draft_id=identifier,
+        campaign_id=draft["campaign"],
+        channel="email",
+        recipient=draft["recipient"],
+        subject=draft["subject"],
+        body=draft["body"],
+        idempotency_key=f"sched:{identifier}:v{draft['revision']}",
+        scheduled_for=scheduled_utc,
+    )
+
+
+@router.post("/queue/process-due")
+async def process_user_due_jobs(user=Depends(agent_user)):
+    from services.send_queue import process_due_jobs
+    results = await process_due_jobs(uid=user["uid"])
+    return {"processed": len(results), "results": results}

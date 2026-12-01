@@ -83,7 +83,7 @@ export default function Header({
           }`}
         >
           {isPro ? <Crown size={12} /> : <Zap size={12} />}
-          <span>{isPro ? `${daysRemaining || 7}d Pass` : `${messagesLeft} free left`}</span>
+          <span>{isPro ? (daysRemaining > 0 ? `${daysRemaining}d Pro` : "Simha Pro") : `${messagesLeft} free left`}</span>
         </div>
 
         {currentPage === "chat" && (

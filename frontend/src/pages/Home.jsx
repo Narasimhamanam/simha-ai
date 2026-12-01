@@ -32,6 +32,40 @@ import API from "../services/api";
 import { startKeepAlive, stopKeepAlive } from "../services/keepAlive";
 import { AlertCircle, Sparkles } from "lucide-react";
 
+const PAGE_PATHS = {
+  chat: "/",
+  agent: "/agent",
+  email: "/email",
+  calendar: "/calendar",
+  url: "/url",
+  documents: "/documents",
+  history: "/history",
+  settings: "/settings",
+  pricing: "/pricing",
+  payment_status: "/payment/status",
+  legal: "/legal",
+  admin: "/admin",
+};
+
+const PATH_TO_PAGE = Object.fromEntries(Object.entries(PAGE_PATHS).map(([page, path]) => [path, page]));
+
+function resolvePageFromLocation() {
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  const search = window.location.search;
+  if (
+    path.includes("/payment/status") ||
+    path.includes("/payment/success") ||
+    search.includes("order_id") ||
+    search.includes("link_id")
+  ) {
+    return "payment_status";
+  }
+  if (search.includes("oauth=gmail") || search.includes("oauth=calendar")) {
+    return "agent";
+  }
+  return PATH_TO_PAGE[path] || "chat";
+}
+
 export default function Home() {
   const { theme } = useTheme();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -51,19 +85,29 @@ export default function Home() {
   const [aiStatus, setAiStatus] = useState("checking"); // "ready" | "warming_up" | "degraded" | "checking"
   const [backendMessage, setBackendMessage] = useState("");
 
-  // Determine initial page based on URL
-  const isPaymentRedirect =
-    window.location.pathname.includes("/payment/status") ||
-    window.location.pathname.includes("/payment/success") ||
-    window.location.search.includes("order_id") ||
-    window.location.search.includes("link_id");
-  const isOAuthRedirect =
-    window.location.search.includes("oauth=gmail") ||
-    window.location.search.includes("oauth=calendar");
-  const initialPage = isPaymentRedirect ? "payment_status" : isOAuthRedirect ? "agent" : "chat";
-
-  const [currentPage, setCurrentPage] = useState(initialPage);
+  // Determine initial page based on URL and sync history
+  const [currentPage, setCurrentPageState] = useState(resolvePageFromLocation);
   const [legalTab, setLegalTab] = useState("terms");
+
+  const setCurrentPage = useCallback((page, { replace = false } = {}) => {
+    const targetPage = PAGE_PATHS[page] ? page : "chat";
+    setCurrentPageState(targetPage);
+    const targetPath = PAGE_PATHS[targetPage];
+    const currentPath = window.location.pathname.replace(/\/+$/, "") || "/";
+    if (currentPath !== targetPath && !window.location.search.includes("oauth=")) {
+      const nextUrl = targetPath;
+      if (replace) window.history.replaceState({ page: targetPage }, "", nextUrl);
+      else window.history.pushState({ page: targetPage }, "", nextUrl);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentPageState(resolvePageFromLocation());
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   const initialWorkspaceId = "workspace-default";
   const [chats, setChats] = useState([
@@ -82,7 +126,7 @@ export default function Home() {
     is_premium: false,
   });
 
-  const isPro = usage.is_premium || usage.plan === "ASTRA_7_DAY" || usage.plan === "SIMHA_7_DAY";
+  const isPro = usage.is_premium || ["ASTRA_7_DAY", "SIMHA_7_DAY", "monthly", "yearly", "pro"].includes(usage.plan);
   const daysRemaining = usage.days_remaining || 0;
   const pendingPageRef = useRef(null);
 
@@ -258,7 +302,7 @@ export default function Home() {
     });
 
     return () => unsub();
-  }, [isDevGuest, initBackendAndChats]);
+  }, [isDevGuest, initBackendAndChats, setCurrentPage]);
 
   // Periodic usage polling when signed in
   useEffect(() => {
@@ -430,7 +474,16 @@ export default function Home() {
 
         {/* Dynamic Page Views */}
         {currentPage === "chat" && <button className="btn-ghost self-end mr-4" onClick={() => setCurrentPage("agent")}>Agent Mode</button>}
-        {currentPage === "agent" && <AgentMode navigate={setCurrentPage} />}
+        {currentPage === "agent" && (
+          <AgentMode
+            navigate={setCurrentPage}
+            onReauth={() => {
+              handleLogout();
+              setAuthModalMode("login");
+              setShowAuthModal(true);
+            }}
+          />
+        )}
         {currentPage === "chat" && (
           <ChatArea
             theme={theme}

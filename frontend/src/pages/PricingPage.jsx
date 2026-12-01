@@ -1,8 +1,12 @@
 import { Check, ArrowLeft, ShieldCheck, Lock, Sparkles, Calendar } from "lucide-react";
 import ProBilling from "../components/ProBilling";
+import { formatInr, usePlans } from "../config/plans";
 
 export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade }) {
-  const isPassActive = usage?.is_premium || usage?.plan === "ASTRA_7_DAY" || usage?.plan === "SIMHA_7_DAY" || usage?.plan === "monthly" || usage?.plan === "yearly";
+  const plans = usePlans();
+  const monthly = plans.monthly;
+  const yearly = plans.yearly;
+  const isPassActive = usage?.is_premium || ["ASTRA_7_DAY", "SIMHA_7_DAY", "monthly", "yearly", "pro"].includes(usage?.plan);
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-y-auto bg-[var(--bg)] text-[var(--text)] px-4 sm:px-6 py-8">
@@ -81,7 +85,7 @@ export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade })
                 </span>
               </div>
               <p className="text-xs text-[var(--muted)] mb-6">
-                Choose Pro Monthly (₹199 / 30 days) or Pro Yearly (₹1,999 / 365 days) in the billing panel above.
+                Choose {monthly.name} ({formatInr(monthly.amount)} / {monthly.days} days) or {yearly.name} ({formatInr(yearly.amount)} / {yearly.days} days) in the billing panel above.
               </p>
               <ul className="space-y-3 text-xs text-[var(--text)] mb-8">
                 <li className="flex items-center gap-2.5 font-semibold text-[var(--text)]">
