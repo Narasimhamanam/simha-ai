@@ -4,12 +4,12 @@
 
 Live billing is **disabled by default** in this branch:
 
-- Checkout and verification routes (`POST /api/payments/create-order`, `POST /api/payments/verify`) use `credentials()`, which strictly requires a `rzp_test_` key and rejects live (`rzp_live_*`) keys with HTTP `503`.
+- Checkout and verification use test credentials by default. Setting `RAZORPAY_LIVE_MODE=true` selects the live credential validator.
 - A separate `live_credentials()` helper in `backend/routes/razorpay_billing.py` enforces fail-closed checks:
   1. `RAZORPAY_LIVE_MODE` must be explicitly `"true"`.
   2. `RAZORPAY_KEY_ID` must start with `rzp_live_`.
   3. `RAZORPAY_KEY_SECRET` and `RAZORPAY_WEBHOOK_SECRET` must both be non-empty.
-- Do **not** switch checkout routes to `live_credentials()` or set `RAZORPAY_LIVE_MODE=true` until staging acceptance testing is signed off and production secrets are entered in Render.
+- Keep staging in Test Mode. Before enabling production billing, verify that the production frontend points to the production API and that its database is isolated from staging test entitlements.
 
 ## Production Render Variables (Enter Directly in Production Render)
 
