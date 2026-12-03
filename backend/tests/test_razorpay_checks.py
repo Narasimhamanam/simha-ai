@@ -91,3 +91,22 @@ class RazorpayReleaseChecks(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(orders.find_one.call_args.args[0]["mode"], "test")
             with patch.dict("os.environ", {"RAZORPAY_TEST_ALLOWED_EMAILS": ""}):
                 self.assertEqual(checkout_mode("qa@example.test"), "disabled")
+
+    def test_classifies_razorpay_failures_without_exposing_response_body(self):
+        import httpx
+        from routes.razorpay_billing import provider_failure
+
+        cases = [
+            (400, {"error": {"description": "Authentication failed; private fixture"}},
+             "credentials_rejected"),
+            (401, {}, "credentials_rejected"),
+            (429, {}, "rate_limited"),
+            (403, {}, "permission_denied"),
+            (400, {"error": ["unknown structure"]}, "request_rejected"),
+            (503, {}, "provider_unavailable"),
+        ]
+        for status, body, expected in cases:
+            with self.subTest(status=status, expected=expected):
+                code, detail = provider_failure(httpx.Response(status, json=body))
+                self.assertEqual(code, expected)
+                self.assertNotIn("private fixture", detail)
