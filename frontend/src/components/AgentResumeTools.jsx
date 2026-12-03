@@ -7,7 +7,9 @@ const openingKey = (opening) => JSON.stringify([opening.url, opening.title]);
 const safeError = (error, fallback) => typeof error?.response?.data?.detail === "string"
   ? error.response.data.detail : fallback;
 
-export default function AgentResumeTools({ campaignId, openings = [], activeResumeKey = "" }) {
+export default function AgentResumeTools({
+  campaignId, openings = [], activeResumeKey = "", activeResumeVersion = null, onActiveResumeChanged, workspaceBusy = false,
+}) {
   const titleId = useId();
   const [variants, setVariants] = useState([]);
   const [limit, setLimit] = useState(null);
@@ -19,6 +21,8 @@ export default function AgentResumeTools({ campaignId, openings = [], activeResu
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [deleteSelection, setDeleteSelection] = useState(null);
+  const [activateSelection, setActivateSelection] = useState(null);
+  const activationIsStale = !!activateSelection && activateSelection.expectedVersion !== activeResumeVersion;
   const lock = useRef(false);
   const jobs = [...new Map(openings.filter((item) => item?.url && item?.title)
     .map((item) => [openingKey(item), item])).values()].slice(0, 100);
@@ -91,7 +95,23 @@ export default function AgentResumeTools({ campaignId, openings = [], activeResu
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
-      setStatus("PDF downloaded. To use it for applications, upload it in the main résumé section.");
+      setStatus("PDF downloaded. Your active application résumé was not changed.");
+    });
+  }
+
+  function activate() {
+    if (!activateSelection || activationIsStale || !onActiveResumeChanged || workspaceBusy) return;
+    action("Replacing active application résumé…", async () => {
+      const { item, expectedVersion } = activateSelection;
+      const { data } = await API.post(`${ROOT}/variants/${item.version}/activate`, {
+        expectedActiveVersion: expectedVersion, confirmed: true,
+      }, { skipRetry: true });
+      onActiveResumeChanged(data);
+      setActivateSelection(null);
+      setVersion("");
+      setAts(null);
+      setGuide(null);
+      setStatus("Active résumé replaced. Review new drafts before sending. Nothing was sent by this action.");
     });
   }
 
@@ -134,8 +154,8 @@ export default function AgentResumeTools({ campaignId, openings = [], activeResu
     <section aria-labelledby={titleId} className="rounded-2xl border border-[var(--border)] p-4 space-y-4">
       <h2 id={titleId} className="text-lg font-semibold">Résumé tools and interview prep</h2>
       <p className="text-sm">
-        Keep role-specific PDFs separate from your active résumé. To attach a saved variant to applications,
-        download it here and upload it in the main résumé section before preparing new drafts.
+        Saved PDFs stay separate from your active application résumé. One active file is used for the
+        entire email batch, not a different file for each application.
       </p>
       {error && <p className="text-sm break-words" role="alert">{error}</p>}
       {(busy || status) && <p className="text-sm" role="status">{busy || status}</p>}
@@ -148,10 +168,34 @@ export default function AgentResumeTools({ campaignId, openings = [], activeResu
           <div key={item.version} className="flex flex-wrap items-center gap-2 text-sm">
             <p className="break-all"><strong>{item.label}</strong> · {item.fileName}</p>
             <button type="button" className="btn-ghost" disabled={!!busy} onClick={() => download(item)}>Download PDF</button>
-            <button type="button" className="btn-ghost" disabled={!!busy}
-              onClick={() => setDeleteSelection(item)}>Delete variant</button>
+            {onActiveResumeChanged && (
+              <button type="button" className="btn-ghost" disabled={!!busy || workspaceBusy}
+                onClick={() => {
+                  setDeleteSelection(null);
+                  setActivateSelection({ item, expectedVersion: activeResumeVersion });
+                }}>Use as active résumé</button>
+            )}
+            <button type="button" className="btn-ghost" disabled={!!busy} onClick={() => {
+              setActivateSelection(null);
+              setDeleteSelection(item);
+            }}>Delete variant</button>
           </div>
         ))}
+        {activateSelection && (
+          <div className="rounded border border-[var(--border)] p-2 space-y-2" role="group" aria-label="Confirm active résumé replacement">
+            <p className="text-sm break-words">Make “{activateSelection.item.fileName}” your active application résumé?</p>
+            <p className="text-sm">
+              This replaces your current active file and invalidates drafts and previews that used it.
+              Unsent approvals tied to the old file are stopped. Already-sent or in-flight email cannot be recalled.
+              The selected variant stays in your library. Keep a copy of your current file if you still need it.
+            </p>
+            {activationIsStale && <p className="text-sm" role="alert">The active résumé changed. Close this confirmation and select a variant again.</p>}
+            <button type="button" className="btn-primary" disabled={!!busy || workspaceBusy || activationIsStale}
+              onClick={activate}>Replace active résumé</button>
+            <button type="button" className="btn-ghost" disabled={!!busy}
+              onClick={() => setActivateSelection(null)}>Keep current résumé</button>
+          </div>
+        )}
         {deleteSelection && (
           <div className="rounded border border-[var(--border)] p-2 space-y-2">
             <p className="text-sm break-words">Delete the saved variant “{deleteSelection.label}”? The active application résumé is unaffected.</p>

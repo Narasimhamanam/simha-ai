@@ -29,6 +29,7 @@ MAX_RESUME_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_EXTRACTED_CHARS = 60_000  # Bound ciphertext for text from compressed documents.
 _REDACTED = "[Removed after résumé deletion]"
 _LOG = logging.getLogger(__name__)
+_UNCHECKED_VERSION = object()
 
 
 def _cipher() -> Fernet:
@@ -108,8 +109,10 @@ def _collection():
     return db.agent_resumes
 
 
-async def upload_resume(file: UploadFile, uid: str) -> dict:
-    """Store a résumé and return metadata (never the extracted text)."""
+async def upload_resume(
+    file: UploadFile, uid: str, *, expected_active_version: str | None | object = _UNCHECKED_VERSION,
+) -> dict:
+    """Store a résumé, optionally rejecting a stale confirmed active version."""
     fmt = _validate_file(file)
     cipher = _cipher()
     raw = await file.read(MAX_RESUME_BYTES + 1)
@@ -135,6 +138,10 @@ async def upload_resume(file: UploadFile, uid: str) -> dict:
     }
     projection = {"_id": 1, "attachmentVersion": 1, "deletePending": 1, "retiredVersions": 1}
     prior = await col.find_one({"userId": uid}, projection)
+    if expected_active_version is not _UNCHECKED_VERSION and (
+        (prior or {}).get("deletePending") or (prior or {}).get("attachmentVersion") != expected_active_version
+    ):
+        raise HTTPException(409, "The active résumé changed. Refresh and confirm the replacement again.")
     if prior and prior.get("deletePending"):
         # The owner already requested deletion. Finish that specific version's
         # interrupted cleanup; never reinterpret an upload as a new deletion.

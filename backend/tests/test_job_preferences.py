@@ -202,3 +202,91 @@ def test_http_routes_validate_and_require_authenticated_owner(monkeypatch):
     assert other.status_code == 200
     assert other.json()["profile"]["graduationYear"] is None
     assert client.get(root + "/shortlist?search=/invalid", headers={"x-user": "student-a"}).status_code == 422
+
+
+def test_alert_feed_is_stable_and_does_not_resurface_dismissed_deadline_as_opening():
+    from services.job_preferences import build_job_alerts
+
+    opening = {"title": "Developer Intern", "company": "Employer", "url": "https://example.test/opening?utm_source=feed",
+               "observedAt": datetime(2026, 12, 3, tzinfo=timezone.utc), "applicationDeadline": "2026-12-09"}
+    far = {**opening, "title": "Engineer Intern", "applicationDeadline": "2026-12-14"}
+    digest = {"asOf": opening["observedAt"], "deadlineNotices": [opening, far],
+              "shortlist": [opening, far]}
+    alerts = build_job_alerts(digest, [])
+    assert [item["kind"] for item in alerts] == ["deadline", "opening"]
+    assert alerts[0]["applicationDeadline"] == "2026-12-09"
+    assert alerts[1]["applicationDeadline"] is None
+    seen = alerts[0]["id"]
+    duplicate_url = "https://example.test/opening?utm_medium=link"
+    updated = {**opening, "url": duplicate_url}
+    digest["shortlist"][0] = digest["deadlineNotices"][0] = updated
+    assert build_job_alerts(digest, [seen]) == [alerts[1]]
+    # Only change the key if a publisher actually changes the deadline.
+    updated["applicationDeadline"] = "2026-12-08"
+    assert build_job_alerts(digest, [seen])[0]["id"] != seen
+
+
+def test_alerts_opt_in_requires_one_keyed_read_and_dismissals_stay_scoped(monkeypatch):
+    class AlertCollection(PreferencesCollection):
+        async def update_one(self, q, update, *, upsert=False):
+            if isinstance(update, list):
+                row = self._matching(q)
+                if not row:
+                    return SimpleNamespace(matched_count=0)
+                assert q["jobAlertsEnabled"] is True
+                expression, cap = update[0]["$set"]["dismissedJobAlerts"]["$slice"]
+                remaining, ids = expression["$concatArrays"]
+                assert remaining["$filter"]["input"] == {"$ifNull": ["$dismissedJobAlerts", []]}
+                assert remaining["$filter"]["cond"] == {"$not": [{"$in": ["$$seen", ids]}]}
+                surviving = [key for key in row.get("dismissedJobAlerts", []) if key not in ids]
+                row["dismissedJobAlerts"] = (surviving + ids)[cap:]
+                return SimpleNamespace(matched_count=1)
+            if upsert:
+                row = self._matching(q)
+                if not row:
+                    row = {**q, **update["$setOnInsert"]}
+                    await self.insert_one(row)
+                    row = self.rows[q["_id"]]
+                row.update(deepcopy(update["$set"]))
+                return SimpleNamespace(matched_count=1)
+            return await super().update_one(q, update)
+
+    seen_work = []
+
+    async def digest(db, uid, profile, filters):
+        seen_work.append((uid, filters))
+        now = datetime.now(timezone.utc)
+        return {"asOf": now, "deadlineNotices": [], "shortlist": [
+            {"title": "Developer Intern", "company": "Employer", "url": "https://example.test/developer",
+             "observedAt": now, "applicationDeadline": None}]}
+
+    collection = AlertCollection()
+    monkeypatch.setattr(api, "_get_db", lambda: SimpleNamespace(agent_job_preferences=collection))
+    monkeypatch.setattr(api, "_rank_owned_snapshots", digest)
+    a, b = {"uid": "a"}, {"uid": "b"}
+
+    async def exercise():
+        assert (await api.get_job_alerts(user=a)) == {"enabled": False, "notices": []}
+        assert not seen_work  # no snapshot query outside opt-in
+        profile = api.ProfileVersion(revision=0, profile=api.JobProfile(
+            graduationYear=2027, preferences=api.JobFilters(goal="Internship")))
+        await api.save_job_profile(profile, user=a)
+        assert (await api.set_job_alerts(api.AlertSetting(enabled=True), user=a)) == {"enabled": True}
+        result = await api.get_job_alerts(user=a)
+        assert len(result["notices"]) == 1
+        assert seen_work[0][0] == "a" and seen_work[0][1]["goal"] == "Internship"
+        assert (await api.job_preferences(user=a))["revision"] == 1
+        assert (await api.job_preferences(user=a))["profile"]["graduationYear"] == 2027
+        identifier = result["notices"][0]["id"]
+        with pytest.raises(HTTPException, match="alerts are off"):
+            await api.dismiss_job_alerts(api.AlertDismissal(ids=[identifier]), user=b)
+        assert (await api.get_job_alerts(user=a))["notices"][0]["id"] == identifier
+        result = await api.dismiss_job_alerts(api.AlertDismissal(ids=[identifier, identifier]), user=a)
+        assert result == {"dismissed": [identifier]}
+        assert not (await api.get_job_alerts(user=a))["notices"]
+        await api.set_job_alerts(api.AlertSetting(enabled=False), user=a)
+        assert (await api.get_job_alerts(user=a))["enabled"] is False
+        await api.set_job_alerts(api.AlertSetting(enabled=True), user=a)
+        assert not (await api.get_job_alerts(user=a))["notices"]  # survives opt-out and back in
+
+    asyncio.run(exercise())

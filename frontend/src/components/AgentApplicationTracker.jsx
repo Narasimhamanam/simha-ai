@@ -30,6 +30,64 @@ function formatDate(value) {
   return Number.isNaN(date.valueOf()) ? "" : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
 }
 
+function formatTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? "" :
+    new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+
+function localInputValue(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return "";
+  return new Date(date.valueOf() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function reminderDue(row, now) {
+  return row.followUpReminderAt && new Date(row.followUpReminderAt).valueOf() <= now;
+}
+
+function FollowUpTools({ row, now, pending, onSave }) {
+  if (!row.canSetFollowUp) return null;
+  const message = `Subject: Following up on my application for ${row.title}
+
+Hello,
+
+I’m following up on my application for the ${row.title} role at ${row.company}. I’m still interested in the opportunity and would appreciate any updates you can share about the hiring process.
+
+Thank you for your time.`;
+  return (
+    <section className="space-y-2 border-t border-[var(--border)] pt-2" aria-label="Follow-up tools">
+      {row.followUpReminderAt
+        ? <p className="text-sm"><strong>{reminderDue(row, now) ? "Reminder due" : "Reminder set"}</strong> · {formatTime(row.followUpReminderAt)}</p>
+        : row.suggestedFollowUpAt && <p className="text-sm">{row.followUpDue ? "Follow-up suggested now" :
+            `Consider following up after ${formatDate(row.suggestedFollowUpAt)}`}.</p>}
+      <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        const input = new FormData(event.currentTarget).get("followUpDate");
+        const date = new Date(input);
+        if (!Number.isNaN(date.valueOf())) onSave(row.id, date.toISOString());
+      }}>
+        <label className="space-y-1 text-sm">Follow-up date (local time)
+          <input key={row.followUpReminderAt || "empty"} className="input block" name="followUpDate" type="datetime-local"
+            aria-label={`Follow-up date for ${row.title} at ${row.company}`}
+            defaultValue={localInputValue(row.followUpReminderAt)} disabled={!!pending} required />
+        </label>
+        <button className="btn-ghost" type="submit" disabled={!!pending}>Save in-app reminder</button>
+        {row.followUpReminderAt && <button className="btn-ghost" type="button" disabled={!!pending}
+          onClick={() => onSave(row.id, null)}>Clear reminder</button>}
+      </form>
+      <p className="text-xs text-[var(--muted)]">Reminders appear only in this tracker. Simha does not send notifications or emails.</p>
+      <details className="text-sm">
+        <summary className="cursor-pointer">Draft a follow-up to copy</summary>
+        <p className="py-1">Review and edit this starter message before sending it yourself.</p>
+        <textarea aria-label="Copyable follow-up draft" className="input w-full" rows={6} readOnly value={message} />
+      </details>
+    </section>
+  );
+}
+
 function textError(error, fallback) {
   const detail = error?.response?.data?.detail;
   return typeof detail === "string" ? detail : fallback;
@@ -54,6 +112,7 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
   const [notice, setNotice] = useState("");
   const [limit, setLimit] = useState(12);
   const [filter, setFilter] = useState("all");
+  const [now, setNow] = useState(() => Date.now());
 
   const load = useCallback(async (signal) => {
     try {
@@ -71,6 +130,11 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
     return () => controller.abort();
   }, [load]);
 
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
   async function operate(action, handler, fallback) {
     if (pending) return;
     setPending(action);
@@ -85,6 +149,18 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
     }
   }
 
+  function updateRow(data) {
+    setReport((old) => old && ({ ...old, applications: old.applications.map((app) => app.id === data.id ? data : app) }));
+  }
+
+  function saveFollowUp(id, dueAt) {
+    return operate("follow-up", async () => {
+      const { data } = await API.put(`${BASE}/${encodeURIComponent(id)}/follow-up`, { dueAt }, { skipRetry: true });
+      updateRow(data);
+      setNotice(dueAt ? "In-app reminder saved." : "In-app reminder cleared.");
+    }, "Could not change this reminder.");
+  }
+
   function campaignName(id) {
     const existing = campaigns.find((campaign) => (campaign._id ?? campaign.id) === id);
     return existing?.role || "Saved campaign";
@@ -92,7 +168,9 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
 
   const visibleRows = (report?.applications || []).filter((row) =>
     filter === "all" || row.manualStage === filter ||
-    (filter === "needs_review" && row.deliveryStatus === "needs_review"));
+    (filter === "needs_review" && row.deliveryStatus === "needs_review") ||
+    (filter === "follow_up_due" && reminderDue(row, now)));
+  const reminderCount = (report?.applications || []).filter((row) => reminderDue(row, now)).length;
   const visibleInbox = (report?.approvalInbox || []).filter((row) =>
     !campaigns.length || campaigns.some((campaign) => (campaign._id ?? campaign.id) === row.campaignId));
 
@@ -135,6 +213,10 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
           <strong>{report.summary.manuallyMarkedAppliedInPeriod}</strong> manually logged.
           Gmail acceptance does not confirm delivery to the employer.
         </p>
+        {reminderCount > 0 && <button type="button" className="btn-ghost" onClick={() => {
+          setLimit(12);
+          setFilter("follow_up_due");
+        }}>View {reminderCount} due {reminderCount === 1 ? "reminder" : "reminders"}</button>}
         {report.applicationsTruncated && <p className="text-xs">This view and export include recent records only; the counts reflect this view.</p>}
       </>}
       <form className="space-y-2 rounded-xl border border-[var(--border)] p-3" onSubmit={(e) => {
@@ -165,6 +247,7 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
           }}>
             <option value="all">All stages</option>
             <option value="needs_review">Needs review</option>
+            <option value="follow_up_due">Follow-up reminders due</option>
             {Object.entries(STAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
@@ -178,10 +261,6 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
             <p className="text-sm">{STATUS[row.deliveryStatus] || STATUS.unknown}
               {row.appliedAt && ` · ${formatDate(row.appliedAt)}`}</p>
             {row.url && <a href={row.url} target="_blank" rel="noopener noreferrer" className="text-sm underline">Open listing</a>}
-            {row.suggestedFollowUpAt && (
-              <p className="text-sm">{row.followUpDue ? "Follow-up suggested now" : `Consider following up after ${formatDate(row.suggestedFollowUpAt)}`}.
-                No reminder or email is sent automatically.</p>
-            )}
             <div className="flex flex-wrap items-center gap-2">
               <label className="text-sm">Your tracking stage{" "}
                 <select className="input" disabled={!!pending} value={row.manualStage || ""}
@@ -190,7 +269,7 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
                     if (!stage) return;
                     void operate("stage", async () => {
                       const { data } = await API.patch(`${BASE}/${encodeURIComponent(row.id)}`, { stage }, { skipRetry: true });
-                      setReport((old) => old && ({ ...old, applications: old.applications.map((application) => application.id === data.id ? data : application) }));
+                      updateRow(data);
                       await load();
                     }, "Could not update your tracking stage.");
                   }}>
@@ -203,6 +282,18 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
                 downloadCsv(data, "simha-application-proof.csv");
               }, "Could not download this application record.")}>Download record</button>
             </div>
+            {!!row.stageHistory?.length && (
+              <details className="text-sm">
+                <summary className="cursor-pointer">Tracking history</summary>
+                <ul className="mt-1 space-y-1">
+                  {row.stageHistory.slice().reverse().map((change, index) => (
+                    <li key={`${change.at}-${index}`}>{formatTime(change.at)} · You recorded{" "}
+                      {change.from && `${STAGES[change.from] || "Unknown"} → `}{STAGES[change.to]}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            <FollowUpTools row={row} now={now} pending={pending} onSave={saveFollowUp} />
           </li>
         ))}
       </ul>

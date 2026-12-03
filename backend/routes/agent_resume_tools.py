@@ -1,5 +1,6 @@
 """Opt-in local résumé diagnostics and role preparation; nothing here sends email."""
 import hashlib
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
@@ -38,6 +39,19 @@ async def variant_file(version: str = Path(pattern=_VERSION), user=Depends(agent
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(row['fileName'], safe='')}",
     })
+
+
+class ActivateVariantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expectedActiveVersion: str | None = Field(pattern=_VERSION)
+    confirmed: Literal[True]
+
+
+@router.post("/variants/{version}/activate")
+async def set_active_variant(data: ActivateVariantRequest, response: Response,
+                             version: str = Path(pattern=_VERSION), user=Depends(agent_user)):
+    _private(response)
+    return await tools.activate_variant(user["uid"], version, expected_active_version=data.expectedActiveVersion)
 
 
 @router.delete("/variants/{version}")

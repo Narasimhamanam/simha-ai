@@ -3,7 +3,9 @@
 No crawling, recipient enrichment, sends, or external AI calls live here.
 """
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 from html import unescape
+import json
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -13,6 +15,8 @@ DEADLINE_DAYS = 14
 MAX_SHORTLIST = 8
 MAX_DEADLINES = 8
 MAX_SNAPSHOTS = 24
+MAX_IN_APP_NOTICES = 6
+ALERT_DEADLINE_DAYS = 7
 _EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 _URL = re.compile(r"https?://\S+", re.I)
 _TAG = re.compile(r"<[^>]{1,300}>")
@@ -300,3 +304,37 @@ def rank_snapshot_openings(snapshots, profile, search, now=None):
     return {"asOf": now, "windowHours": DAILY_HOURS, "snapshotsUsed": snapshots_used,
             "shortlist": top[:MAX_SHORTLIST], "deadlineNotices": sorted(dead, key=lambda x: x["applicationDeadline"])[:MAX_DEADLINES],
             "filteredBlockers": blockers[:MAX_SHORTLIST], "unverifiedLeadCount": len(lead_keys - set(found))}
+
+
+def build_job_alerts(digest: dict, dismissed: list[str]) -> list[dict]:
+    """Get a small, current alert feed. Dismissal is stable across repeated discovery.
+
+    Only digest-derived verified results enter the feed. A changed published date
+    warrants a distinct deadline notice, but dismissing one must not turn it into
+    a generic opening notice on the next page load.
+    """
+    today = _as_utc(digest["asOf"]).astimezone(IST).date()
+    through = (today + timedelta(days=ALERT_DEADLINE_DAYS)).isoformat()
+    eligible_deadlines = [item for item in digest["deadlineNotices"]
+                          if item.get("applicationDeadline") and item["applicationDeadline"] <= through]
+    pending = set(dismissed)
+    due_keys = {_listing_id(item["url"], item["title"]) for item in eligible_deadlines}
+    sources = [("deadline", item) for item in eligible_deadlines]
+    sources.extend(("opening", item) for item in digest["shortlist"]
+                   if _listing_id(item["url"], item["title"]) not in due_keys)
+    alerts = []
+    for kind, item in sources:
+        identifier = sha256(json.dumps([kind, _listing_id(item["url"], item["title"]),
+                                       item["applicationDeadline"] if kind == "deadline" else None],
+                                       separators=(",", ":")).encode()).hexdigest()
+        if identifier in pending:
+            continue
+        pending.add(identifier)
+        alerts.append({
+            "id": identifier, "kind": kind, "title": item["title"], "company": item["company"],
+            "url": item["url"], "observedAt": item["observedAt"],
+            "applicationDeadline": item["applicationDeadline"] if kind == "deadline" else None,
+        })
+        if len(alerts) >= MAX_IN_APP_NOTICES:
+            break
+    return alerts

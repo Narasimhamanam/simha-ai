@@ -1,22 +1,24 @@
 """Private job profiles/saved searches and on-demand evidence-based digests."""
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator, model_validator
 from pymongo.errors import DuplicateKeyError
 
 from database import _get_db
 from routes.agent_mode import agent_user
 from services.campaign_state import campaign_revision
 from services.city_catalog import MAX_CITIES, normalize_locations
-from services.job_preferences import DAILY_HOURS, MAX_SNAPSHOTS, rank_snapshot_openings
+from services.job_preferences import DAILY_HOURS, MAX_IN_APP_NOTICES, MAX_SNAPSHOTS, build_job_alerts, rank_snapshot_openings
 
 router = APIRouter(prefix="/api/agent/job-preferences", tags=["Agent Mode"])
 MAX_SAVED_SEARCHES = 12
 ID_PATTERN = r"^[a-f0-9]{32}$"
+MAX_DISMISSED_ALERTS = 240
+AlertID = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 
 
 class JobFilters(BaseModel):
@@ -82,6 +84,16 @@ class SaveSearchVersion(BaseModel):
     revision: int = Field(ge=0)
     label: str = Field(min_length=1, max_length=60)
     filters: JobFilters
+
+
+class AlertSetting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+class AlertDismissal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[AlertID] = Field(min_length=1, max_length=MAX_IN_APP_NOTICES)
 
 
 def _target(uid):
@@ -177,6 +189,10 @@ async def job_shortlist(search: str | None = Query(default=None, pattern=ID_PATT
     if search and not chosen:
         raise HTTPException(404, "Saved search not found.")
     filters = chosen["filters"] if chosen else profile.get("preferences") or {}
+    return await _rank_owned_snapshots(db, uid, profile, filters)
+
+
+async def _rank_owned_snapshots(db, uid, profile, filters):
     now = datetime.now(timezone.utc)
     snapshots = await db.agent_opening_snapshots.find({
         "userId": uid, "observedAt": {"$gte": now - timedelta(hours=DAILY_HOURS), "$lte": now},
@@ -190,3 +206,48 @@ async def job_shortlist(search: str | None = Query(default=None, pattern=ID_PATT
     current = [snap for snap in snapshots if snap.get("campaignId") in revisions and
                revisions[snap["campaignId"]] == snap.get("campaignRevision", 0)]
     return rank_snapshot_openings(current, profile, filters, now)
+
+
+@router.get("/alerts")
+async def get_job_alerts(user=Depends(agent_user)):
+    db, uid = _collection(), user["uid"]
+    row = await db.agent_job_preferences.find_one(_target(uid)) or {}
+    if row.get("jobAlertsEnabled") is not True:
+        # An unopened/opted-out workspace does exactly one keyed read.
+        return {"enabled": False, "notices": []}
+    profile = row.get("profile") or {}
+    digest = await _rank_owned_snapshots(db, uid, profile, profile.get("preferences") or {})
+    notices = build_job_alerts(digest, row.get("dismissedJobAlerts") or [])
+    return {"enabled": True, "notices": notices, "asOf": digest["asOf"]}
+
+
+@router.put("/alerts")
+async def set_job_alerts(data: AlertSetting, user=Depends(agent_user)):
+    db, uid = _collection(), user["uid"]
+    collection = db.agent_job_preferences
+    key, changes = _target(uid), {"$set": {"jobAlertsEnabled": data.enabled}}
+    try:
+        await collection.update_one(key, {**changes, "$setOnInsert": {"revision": 0}}, upsert=True)
+    except DuplicateKeyError:
+        # Profile creation and the alert switch can race across tabs.
+        if not (await collection.update_one(key, changes)).matched_count:
+            raise HTTPException(409, "Preferences changed. Reload job alerts and try again.") from None
+    return {"enabled": data.enabled}
+
+
+@router.post("/alerts/dismiss")
+async def dismiss_job_alerts(data: AlertDismissal, user=Depends(agent_user)):
+    db, uid = _collection(), user["uid"]
+    ids = list(dict.fromkeys(data.ids))
+    # A single, bounded update preserves other devices' dismissals without
+    # changing the profile/search revision. Only the current owner is touched.
+    remaining = {"$filter": {"input": {"$ifNull": ["$dismissedJobAlerts", []]},
+                             "as": "seen", "cond": {"$not": [{"$in": ["$$seen", ids]}]}}}
+    result = await db.agent_job_preferences.update_one(
+        {**_target(uid), "jobAlertsEnabled": True},
+        [{"$set": {"dismissedJobAlerts": {"$slice": [{"$concatArrays": [remaining, ids]},
+                                                    -MAX_DISMISSED_ALERTS]}}}],
+    )
+    if not result.matched_count:
+        raise HTTPException(409, "Job alerts are off. Reload the alert settings.")
+    return {"dismissed": ids}
