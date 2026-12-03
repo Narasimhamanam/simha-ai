@@ -23,6 +23,12 @@ export default function AgentMode({ navigate, onReauth }) {
   const [gmailConnected, setGmailConnected] = useState(false);
   const [gmailEmail, setGmailEmail] = useState("");
   const [calendarConnected, setCalendarConnected] = useState(false);
+  const [capabilities, setCapabilities] = useState({});
+  const gmailReady = capabilities.gmail !== false;
+  const calendarReady = capabilities.calendar !== false;
+  const scheduleReady = capabilities.scheduledEmail === true;
+  const gmailUsable = gmailConnected && gmailReady;
+  const calendarUsable = calendarConnected && calendarReady;
   const [dailyCap, setDailyCap] = useState({ used: 0, limit: 25 });
 
   const [campaigns, setCampaigns] = useState([]);
@@ -68,6 +74,7 @@ export default function AgentMode({ navigate, onReauth }) {
     setGmailConnected(Boolean(data.gmailConnected));
     setGmailEmail(data.gmailEmail || "");
     setCalendarConnected(Boolean(data.calendarConnected));
+    setCapabilities(data.capabilities || {});
     setDailyCap({ used: data.dailyUsed || 0, limit: data.dailyLimit || 25 });
     const results = await Promise.allSettled([
       API.get("/api/agent/campaigns", { signal }),
@@ -325,7 +332,7 @@ export default function AgentMode({ navigate, onReauth }) {
 
   function handleConnectOAuth(kind) {
     run(async () => {
-      const { data } = await API.post(`/api/agent/${kind}/connect`);
+      const { data } = await API.post(`/api/agent/${kind}/connect`, undefined, { skipRetry: true });
       if (data.authUrl) window.location.assign(data.authUrl);
     });
   }
@@ -586,28 +593,33 @@ export default function AgentMode({ navigate, onReauth }) {
 
                   <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
                     <h2 className="text-lg font-semibold">Google Connections</h2>
+                    {(!gmailReady || !calendarReady) && (
+                      <p className="text-xs text-[var(--muted)]">
+                        Some Google connections aren’t available yet. You can still draft emails and events.
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                       <span>
-                        Gmail (send scope): {gmailConnected ? (gmailEmail ? `Connected (${gmailEmail})` : "Connected") : "Not connected"}
+                        Gmail (send only): {!gmailReady ? "Unavailable" : gmailConnected ? (gmailEmail ? `Connected (${gmailEmail})` : "Connected") : "Not connected"}
                       </span>
                       {gmailConnected ? (
                         <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("gmail")}>
                           Disconnect Gmail
                         </button>
                       ) : (
-                        <button className="btn-primary" disabled={busy} onClick={() => handleConnectOAuth("gmail")}>
+                        <button className="btn-primary" disabled={busy || !gmailReady} onClick={() => handleConnectOAuth("gmail")}>
                           Connect Gmail
                         </button>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                      <span>Calendar (events scope): {calendarConnected ? "Connected" : "Not connected"}</span>
+                      <span>Calendar (events): {!calendarReady ? "Unavailable" : calendarConnected ? "Connected" : "Not connected"}</span>
                       {calendarConnected ? (
                         <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("calendar")}>
                           Disconnect Calendar
                         </button>
                       ) : (
-                        <button className="btn-primary" disabled={busy} onClick={() => handleConnectOAuth("calendar")}>
+                        <button className="btn-primary" disabled={busy || !calendarReady} onClick={() => handleConnectOAuth("calendar")}>
                           Connect Calendar
                         </button>
                       )}
@@ -903,26 +915,32 @@ export default function AgentMode({ navigate, onReauth }) {
                                 <button
                                   type="button"
                                   className="btn-primary"
-                                  disabled={busy || !gmailConnected || !draft.recipientVerified}
+                                  disabled={busy || !gmailUsable || !draft.recipientVerified}
                                   onClick={() => handleSendDraft(draft._id)}
                                 >
-                                  {gmailConnected ? "Queue & send via Gmail" : "Connect Gmail to send"}
+                                  {!gmailReady ? "Gmail sending unavailable" : gmailConnected ? "Queue & send via Gmail" : "Connect Gmail to send"}
                                 </button>
-                                <input
-                                  type="datetime-local"
-                                  aria-label="Schedule time"
-                                  value={scheduleInputs[draft._id] || ""}
-                                  onChange={(e) => setScheduleInputs((prev) => ({ ...prev, [draft._id]: e.target.value }))}
-                                  className="rounded border border-[var(--border)] bg-transparent p-1.5 text-xs"
-                                />
-                                <button
-                                  type="button"
-                                  className="btn-ghost"
-                                  disabled={busy || !gmailConnected || !draft.recipientVerified}
-                                  onClick={() => handleScheduleDraft(draft._id)}
-                                >
-                                  Schedule send
-                                </button>
+                                {scheduleReady ? (
+                                  <>
+                                    <input
+                                      type="datetime-local"
+                                      aria-label="Schedule time"
+                                      value={scheduleInputs[draft._id] || ""}
+                                      onChange={(e) => setScheduleInputs((prev) => ({ ...prev, [draft._id]: e.target.value }))}
+                                      className="rounded border border-[var(--border)] bg-transparent p-1.5 text-xs"
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn-ghost"
+                                      disabled={busy || !gmailUsable || !draft.recipientVerified}
+                                      onClick={() => handleScheduleDraft(draft._id)}
+                                    >
+                                      Schedule send
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span className="text-xs text-[var(--muted)]">Scheduled sending is off.</span>
+                                )}
                               </>
                             )}
                             {draft.status === "Sent" && (
@@ -944,9 +962,11 @@ export default function AgentMode({ navigate, onReauth }) {
                     <div className="space-y-2 pt-2 border-t border-[var(--border)]">
                       <div className="flex items-center justify-between gap-2">
                         <h4 className="font-semibold">Durable sending queue</h4>
-                        <button type="button" className="btn-ghost !py-1 !px-2 text-xs" disabled={busy} onClick={handleProcessDueQueue}>
-                          Process due jobs
-                        </button>
+                        {scheduleReady && (
+                          <button type="button" className="btn-ghost !py-1 !px-2 text-xs" disabled={busy || !gmailUsable} onClick={handleProcessDueQueue}>
+                            Process due jobs
+                          </button>
+                        )}
                       </div>
                       {!queue.length && <p className="text-xs text-[var(--muted)]">No queued or sent messages yet.</p>}
                       {queue.map((item) => (
@@ -1055,10 +1075,10 @@ export default function AgentMode({ navigate, onReauth }) {
                       <div className="flex gap-2">
                         <button
                           className="btn-primary"
-                          disabled={busy || !calendarConnected}
+                          disabled={busy || !calendarUsable}
                           onClick={handleCalendarConfirm}
                         >
-                          {calendarConnected ? "Confirm & create event" : "Connect Google Calendar first"}
+                          {!calendarReady ? "Calendar connection unavailable" : calendarConnected ? "Confirm & create event" : "Connect Google Calendar first"}
                         </button>
                         <button className="btn-ghost" disabled={busy} onClick={() => setCalendarReview(null)}>
                           Edit

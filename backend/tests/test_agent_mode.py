@@ -750,3 +750,23 @@ class TestPublicPageSecurityAndRobots(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestGoogleConnectionCapabilities(unittest.TestCase):
+    def test_capabilities_keep_drafting_available_without_server_credentials(self):
+        from routes.agent_mode import google_connection_capabilities
+        urls = {
+            "GMAIL_OAUTH_REDIRECT_URI": "https://app.test/?oauth=gmail",
+            "CALENDAR_OAUTH_REDIRECT_URI": "",
+            "AGENT_SCHEDULED_EMAIL_ENABLED": "false",
+        }
+        with patch.dict(os.environ, urls, clear=True):
+            self.assertEqual(google_connection_capabilities(), {
+                "gmail": False, "calendar": False, "scheduledEmail": False,
+            })
+            with patch.dict(os.environ, {
+                "SECRET_KEY": "fixture", "GOOGLE_OAUTH_CLIENT_ID": "fixture",
+                "GOOGLE_OAUTH_CLIENT_SECRET": "fixture",
+            }):
+                self.assertEqual(google_connection_capabilities(), {
+                    "gmail": True, "calendar": False, "scheduledEmail": False,
+                })
