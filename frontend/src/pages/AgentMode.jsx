@@ -5,6 +5,12 @@ import AgentActionText from "../components/AgentActionText";
 import { GoogleConnectionPanel } from "../components/ConnectionStatus";
 import { googleCallbackProvider, normalizeGoogleStatus } from "../services/googleConnectionState";
 import OpeningEvidence from "../components/OpeningEvidence";
+import AgentOpeningCheck from "../components/AgentOpeningCheck";
+import AgentPortalPrep from "../components/AgentPortalPrep";
+import AgentApplicationTracker from "../components/AgentApplicationTracker";
+import AgentInterviewInvite from "../components/AgentInterviewInvite";
+import AgentResumeTools from "../components/AgentResumeTools";
+import AgentJobPreferences from "../components/AgentJobPreferences";
 import { MAX_EMAIL_BATCH, isDraftEligibleForBatch, prepareBatch, splitDiscoveryResults, toggleBatchSelection } from "../services/agentBatch";
 
 import AgentBatchStatus from "../components/AgentBatchStatus";
@@ -16,6 +22,8 @@ import {
 } from "../services/persistedAgentBatches";
 
 const CAMPAIGN_STORAGE = "simha-agent-selected-campaign";
+const openingCheckKey = (campaignId, url, title) => JSON.stringify([campaignId, url, title || ""]);
+const noLongerEligible = (result) => result?.status === "not_listed" || result?.contactStatus === "not_published";
 const uncertainBatchKey = (id) => `simha-agent-unconfirmed-batch:${id}`;
 const campaignPreviewKey = (id) => `simha-agent-preview:${id}`;
 const invalidPreviewKey = (id) => `simha-agent-invalid-preview:${id}`;
@@ -70,6 +78,9 @@ export default function AgentMode({ navigate, onReauth }) {
   const [dailyCap, setDailyCap] = useState({ used: 0, limit: 25 });
 
   const [campaigns, setCampaigns] = useState([]);
+  const [newCampaignPreset, setNewCampaignPreset] = useState(null);
+  const campaignFormRef = useRef(null);
+  const [openingChecks, setOpeningChecks] = useState({});
   const [campaignCities, setCampaignCities] = useState([]);
   const [campaignLocationError, setCampaignLocationError] = useState("");
   const [editingCampaign, setEditingCampaign] = useState(null);
@@ -86,6 +97,7 @@ export default function AgentMode({ navigate, onReauth }) {
 
   const [discovery, setDiscovery] = useState(null);
   const [websiteExpanded, setWebsiteExpanded] = useState(false);
+  const [discoveryFilters, setDiscoveryFilters] = useState({ workMode: "", fresherOnly: false, graduationYear: "", maxWeeks: "", deadlineDays: "" });
   const [selectedListings, setSelectedListings] = useState([]);
   const [selectedDrafts, setSelectedDrafts] = useState([]);
   const [persistedBatch, setPersistedBatch] = useState(null);
@@ -322,6 +334,26 @@ export default function AgentMode({ navigate, onReauth }) {
     setEditingCampaign(null);
     setCampaignCities([]);
     setCampaignLocationError("");
+    setNewCampaignPreset(null);
+  }
+
+  function useSavedSearch(filters) {
+    if (busy || !["Job", "Internship"].includes(filters.goal)) return;
+    setEditingCampaign(null);
+    setDeletingCampaign(null);
+    setCampaignCities(filters.locations || []);
+    setCampaignLocationError("");
+    setNewCampaignPreset({
+      goal: filters.goal, role: filters.role, stipend: filters.stipend,
+      formKey: (newCampaignPreset?.formKey || 0) + 1,
+    });
+    setDiscoveryFilters((prev) => ({
+      ...prev,
+      fresherOnly: filters.freshersOnly === true,
+      workMode: filters.workModes?.length === 1 ? filters.workModes[0] : "",
+      maxWeeks: "",
+    }));
+    focusWorkflow(campaignFormRef);
   }
 
   function startEditCampaign(campaign) {
@@ -452,6 +484,7 @@ export default function AgentMode({ navigate, onReauth }) {
 
   function resetBatch() {
     setDiscovery(null);
+    setOpeningChecks({});
     setWebsiteExpanded(false);
     setOutreachError("");
     setSelectedListings([]);
@@ -471,7 +504,8 @@ export default function AgentMode({ navigate, onReauth }) {
   }
 
   function handlePrepareBatch() {
-    const listings = emailListings.filter((item) => selectedListings.includes(listingKey(item))).slice(0, MAX_EMAIL_BATCH);
+    const listings = emailListings.filter((item) => selectedListings.includes(listingKey(item))
+      && !noLongerEligible(openingChecks[openingCheckKey(selected, item.url, listingTitle(item))])).slice(0, MAX_EMAIL_BATCH);
     if (busy || outreach.prepareReasons.length || !listings.length) return;
     setOutreachError("");
     run(async () => {
@@ -713,14 +747,39 @@ export default function AgentMode({ navigate, onReauth }) {
     }, "", "Checking email delivery…");
   }
 
-  function handleCancelBatch() {
-    if (busy || !batchReview) return;
+  function handleBatchControl(action) {
+    if (busy || !persistedBatch?.id ||
+      (action === "cancel" ? !batchReview && !batchInProgress
+        : action === "pause" ? persistedBatch.status !== "approved"
+          : action === "resume" ? persistedBatch.status !== "paused" : true)) return;
     run(async () => {
-      const { data } = await API.post(`/api/agent/batches/${persistedBatch.id}/cancel`, {}, { skipRetry: true });
-      writeTabValue(campaignPreviewKey(selected), "");
+      const { data } = await API.post(`/api/agent/batches/${persistedBatch.id}/${action}`, {}, { skipRetry: true });
+      if (action === "cancel") writeTabValue(campaignPreviewKey(selected), "");
       applySavedBatch(data);
       setBatchRefreshError("");
-    }, "Preview cancelled. Drafts were not sent.");
+      if (!isBatchInProgress(data)) await refreshAfterBatch(selected);
+    }, batchReview ? "Preview cancelled. Drafts were not sent."
+      : action === "pause" ? "Pause requested for emails that have not started."
+        : action === "resume" ? "Approved batch resumed." : "Stop requested for emails that have not started.");
+  }
+
+  function handlePreviewResume() {
+    if (busy || !batchReview || !persistedBatch?.id) return;
+    run(async () => {
+      const { data } = await API.get(`/api/agent/batches/${persistedBatch.id}/preview-resume`,
+        { responseType: "blob", skipRetry: true });
+      const url = URL.createObjectURL(data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = persistedBatch.resumeFileName || "Simha-resume";
+      try {
+        document.body.appendChild(link);
+        link.click();
+      } finally {
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    }, "Downloaded the résumé in this preview. No email was sent.", "Downloading attachment…");
   }
 
   function handleMarkApplied(listing) {
@@ -744,13 +803,27 @@ export default function AgentMode({ navigate, onReauth }) {
   function handleDiscoverCompanies() {
     const active = campaigns.find((c) => c._id === selected);
     if (!active) return;
+    const optionalBounds = [[discoveryFilters.graduationYear, 2000, 2099], [discoveryFilters.deadlineDays, 1, 90],
+      ...(active.goal === "Internship" ? [[discoveryFilters.maxWeeks, 1, 104]] : [])];
+    if (optionalBounds.some(([value, min, max]) => value &&
+        (!Number.isInteger(Number(value)) || Number(value) < min || Number(value) > max))) {
+      setError("Check the whole-number ranges in Filter this search.");
+      return;
+    }
     run(async () => {
       const withProvider = providerLeadsAvailable && includeProviderLeads;
       setIncludeProviderLeads(false);
-      const { data } = await API.post(`/api/agent/campaigns/${active._id}/discover`, {}, {
-        skipRetry: true, params: withProvider ? { include_provider_leads: true } : undefined,
-      });
+      const params = {
+        ...(withProvider && { include_provider_leads: true }),
+        ...(discoveryFilters.workMode && { work_mode: discoveryFilters.workMode }),
+        ...(discoveryFilters.fresherOnly && { fresher_only: true }),
+        ...(discoveryFilters.deadlineDays && { deadline_within_days: Number(discoveryFilters.deadlineDays) }),
+        ...(discoveryFilters.graduationYear && { graduation_year: Number(discoveryFilters.graduationYear) }),
+        ...(active.goal === "Internship" && discoveryFilters.maxWeeks && { max_internship_weeks: Number(discoveryFilters.maxWeeks) }),
+      };
+      const { data } = await API.post(`/api/agent/campaigns/${active._id}/discover`, {}, { skipRetry: true, params });
       setDiscovery(data);
+      setOpeningChecks({});
       setWebsiteExpanded(false);
       setOutreachError("");
       setSelectedListings([]);
@@ -998,7 +1071,9 @@ export default function AgentMode({ navigate, onReauth }) {
     draft.resumeVersion === resumeMeta?.attachmentVersion && ["Drafted", "Approved"].includes(draft.status));
   const pacedCampaign = activeCampaign?.outreach_mode === "auto_send";
   const needsPacedPdf = pacedCampaign && resumeMeta?.format?.toLowerCase() !== "pdf";
-  const reviewedDrafts = sendableDrafts.filter((draft) => selectedDrafts.includes(draft._id) && isDraftEligibleForBatch(draft, activeCampaign));
+  const isCurrentlyEligible = (draft) => isDraftEligibleForBatch(draft, activeCampaign)
+    && !noLongerEligible(openingChecks[openingCheckKey(selected, draft.listingUrl, draft.listingTitle)]);
+  const reviewedDrafts = sendableDrafts.filter((draft) => selectedDrafts.includes(draft._id) && isCurrentlyEligible(draft));
   const selectedRecipients = new Set(reviewedDrafts.map((draft) => draft.recipient?.toLowerCase()));
   const deliveryAvailable = persistedBatch?.deliveryAvailable === false || capabilities.outreachDelivery === false
     ? false : persistedBatch?.deliveryAvailable ?? capabilities.outreachDelivery;
@@ -1028,6 +1103,13 @@ export default function AgentMode({ navigate, onReauth }) {
       onOpenReview={() => focusWorkflow(exactReviewRef)}
       onCheckDelivery={deliveryAvailable === false ? handleCheckBatchStatus : undefined}
       deliveryChecking={pendingAction === "Checking email delivery…"}
+      readyChecks={[
+        ["Gmail", gmailUsable && gmailEmail ? "Ready" : "Connect Google with Gmail permission"],
+        ["Résumé", !resumeMeta?.attachmentVersion ? "Upload the original attachment" : needsPacedPdf ? "Replace with a PDF for auto-send" : "Attachment available"],
+        ["Recipients", reviewedDrafts.length ? `${reviewedDrafts.length} selected for review` : "Select eligible drafts with verified application addresses"],
+        ["Daily allowance", `${Math.max(0, dailyCap.limit - dailyCap.used)} remaining`],
+        ["Queue", deliveryAvailable === true ? "Ready" : deliveryAvailable === false ? "Paused or unavailable. Check delivery again." : "Not confirmed"],
+      ]}
       onSelectDrafts={sendableDrafts.length > 0 && !reviewedDrafts.length && !batchReview
         ? () => focusWorkflow(selectDraftsRef) : undefined}
     />
@@ -1169,23 +1251,25 @@ export default function AgentMode({ navigate, onReauth }) {
                   </GoogleConnectionPanel>
                 </section>
 
+                <AgentJobPreferences onUseSearch={useSavedSearch} />
+
                 {/* 2. Campaign Creation */}
                 <section className="rounded-2xl border border-[var(--border)] p-4 space-y-4">
                   <h2 className="text-xl font-semibold">Outreach campaigns</h2>
-                  <form key={editingCampaign?._id || "new-campaign"} className="grid gap-3" onSubmit={campaignSubmit}
+                  <form key={editingCampaign?._id || `new-campaign-${newCampaignPreset?.formKey || 0}`} ref={campaignFormRef} tabIndex={-1} className="grid gap-3" onSubmit={campaignSubmit}
                     aria-label={editingCampaign ? "Edit campaign" : "Create campaign"}>
                     <h3 className="font-semibold">{editingCampaign ? `Edit campaign: ${editingCampaign.role}` : "New campaign"}</h3>
                     <fieldset disabled={busy} className="grid gap-3">
                     <label>
                       Goal{" "}
-                      <select name="goal" defaultValue={editingCampaign?.goal || "Internship"} className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
+                      <select name="goal" defaultValue={editingCampaign?.goal || newCampaignPreset?.goal || "Internship"} className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
                         <option>Internship</option>
                         <option>Job</option>
                       </select>
                     </label>
                     <label>
                       Role{" "}
-                      <input name="role" defaultValue={editingCampaign?.role || ""} required minLength={2} maxLength={120} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
+                      <input name="role" defaultValue={editingCampaign?.role || newCampaignPreset?.role || ""} required minLength={2} maxLength={120} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
                     </label>
                     <CityMultiSelect
                       value={campaignCities}
@@ -1197,7 +1281,7 @@ export default function AgentMode({ navigate, onReauth }) {
                     />
                     <label>
                       Stipend{" "}
-                      <select name="stipend" defaultValue={editingCampaign?.stipend || "Any"} className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
+                      <select name="stipend" defaultValue={editingCampaign?.stipend || newCampaignPreset?.stipend || "Any"} className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
                         <option>Any</option>
                         <option>Paid only</option>
                         <option>Unpaid OK</option>
@@ -1287,6 +1371,36 @@ export default function AgentMode({ navigate, onReauth }) {
                     <p className="text-xs text-[var(--muted)]">
                       Search employer job boards and official careers pages for this role and cities. Coverage is not exhaustive.
                     </p>
+                    <details className="rounded border border-[var(--border)] p-2">
+                      <summary className="cursor-pointer font-semibold text-sm">Filter this search</summary>
+                      <fieldset disabled={busy} className="grid gap-2 sm:grid-cols-2 text-sm mt-2">
+                        <label>Work mode{" "}
+                          <select className="rounded border border-[var(--border)] bg-transparent p-1"
+                            value={discoveryFilters.workMode} onChange={(e) => setDiscoveryFilters((p) => ({ ...p, workMode: e.target.value }))}>
+                            <option value="">Any</option><option value="remote">Remote</option>
+                            <option value="hybrid">Hybrid</option><option value="on_site">Onsite</option>
+                          </select>
+                        </label>
+                        <label><input type="checkbox" checked={discoveryFilters.fresherOnly}
+                          onChange={(e) => setDiscoveryFilters((p) => ({ ...p, fresherOnly: e.target.checked }))} /> Freshers explicitly eligible</label>
+                        <label>Graduation year{" "}
+                          <input type="number" inputMode="numeric" min="2000" max="2099" step="1"
+                            className="w-24 rounded border border-[var(--border)] bg-transparent p-1" value={discoveryFilters.graduationYear}
+                            onChange={(e) => setDiscoveryFilters((p) => ({ ...p, graduationYear: e.target.value }))} />
+                        </label>
+                        <label>Deadline within days{" "}
+                          <input type="number" inputMode="numeric" min="1" max="90" step="1"
+                            className="w-20 rounded border border-[var(--border)] bg-transparent p-1" value={discoveryFilters.deadlineDays}
+                            onChange={(e) => setDiscoveryFilters((p) => ({ ...p, deadlineDays: e.target.value }))} />
+                        </label>
+                        {activeCampaign.goal === "Internship" && <label>Max internship weeks{" "}
+                          <input type="number" inputMode="numeric" min="1" max="104" step="1"
+                            className="w-20 rounded border border-[var(--border)] bg-transparent p-1" value={discoveryFilters.maxWeeks}
+                            onChange={(e) => setDiscoveryFilters((p) => ({ ...p, maxWeeks: e.target.value }))} />
+                        </label>}
+                      </fieldset>
+                      <p className="mt-1 text-xs text-[var(--muted)]">Filters apply to your next Discover action. Unknown requirements are not counted as confirmed matches.</p>
+                    </details>
                     {providerLeadsAvailable && (
                       <label className="flex items-start gap-2 text-xs text-[var(--muted)]">
                         <input type="checkbox" disabled={busy} checked={includeProviderLeads}
@@ -1324,15 +1438,20 @@ export default function AgentMode({ navigate, onReauth }) {
                           {emailListings.map((c) => {
                             const key = listingKey(c);
                             const checked = selectedListings.includes(key);
+                            const checkKey = openingCheckKey(selected, c.url, listingTitle(c));
+                            const blocked = noLongerEligible(openingChecks[checkKey]);
                             return (
-                              <article key={listingKey(c)} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
+                              <article key={`${selected}:${listingKey(c)}`} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
                                 <label className="flex items-center gap-2 font-semibold">
                                   <input type="checkbox" checked={checked}
-                                    disabled={busy || !!batchReview || (!checked && selectedListings.length >= MAX_EMAIL_BATCH)}
+                                    disabled={busy || !!batchReview || (!checked && (blocked || selectedListings.length >= MAX_EMAIL_BATCH))}
                                     onChange={() => toggleSelection(setSelectedListings, key)} />
                                   <span><strong>{c.name}</strong> · {listingTitle(c) || "Role not published"}</span>
                                 </label>
                                 <OpeningEvidence opening={c} email />
+                                <AgentOpeningCheck campaignId={selected} opening={c}
+                                  onResult={(result) => setOpeningChecks((prev) => ({ ...prev, [checkKey]: result }))} />
+                                {blocked && <p className="text-xs">This listing is excluded from any new draft or batch selection.</p>}
                               </article>
                             );
                           })}
@@ -1365,13 +1484,15 @@ export default function AgentMode({ navigate, onReauth }) {
                         {sendableDrafts.map((draft) => (
                           <label key={draft._id} className="flex gap-2 items-center text-sm">
                             <input type="checkbox" checked={selectedDrafts.includes(draft._id)}
-                              disabled={busy || !!batchReview || !isDraftEligibleForBatch(draft, activeCampaign)
+                              disabled={busy || !!batchReview || (!isCurrentlyEligible(draft) && !selectedDrafts.includes(draft._id))
                                 || (!selectedDrafts.includes(draft._id) && (selectedDrafts.length >= MAX_EMAIL_BATCH || selectedRecipients.has(draft.recipient?.toLowerCase())))}
                               onChange={() => toggleSelection(setSelectedDrafts, draft._id)} />
                             <span>
                               {draft.company} · {draft.recipient}
                               {pacedCampaign && (Number.isInteger(draft.matchScore) ? ` · Match ${draft.matchScore}/100` : " · Not enough published skills")}
                               {!isDraftEligibleForBatch(draft, activeCampaign) && " · Not eligible for auto-send"}
+                              {noLongerEligible(openingChecks[openingCheckKey(selected, draft.listingUrl, draft.listingTitle)])
+                                && " · Not eligible after employer recheck"}
                             </span>
                           </label>
                         ))}
@@ -1397,7 +1518,10 @@ export default function AgentMode({ navigate, onReauth }) {
                         headingRef={exactReviewRef}
                         onApprove={handleApproveBatch}
                         onRefresh={handleCheckBatchStatus}
-                        onCancel={handleCancelBatch}
+                        onCancel={() => handleBatchControl("cancel")}
+                        onPause={() => handleBatchControl("pause")}
+                        onResume={() => handleBatchControl("resume")}
+                        onDownloadResume={handlePreviewResume}
                       />
                     ) : batchRefreshError && (
                       <div className="space-y-2">
@@ -1416,10 +1540,12 @@ export default function AgentMode({ navigate, onReauth }) {
                           <div id="website-opening-results" className="grid gap-2 sm:grid-cols-2">
                             {visibleWebsiteOpenings(websiteListings, websiteExpanded).map((c) => {
                               const applied = findWebsiteApplication(websiteApplications, c);
-                              return <article key={listingKey(c)} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
+                              return <article key={`${selected}:${listingKey(c)}`} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
                                 <h5 className="font-semibold">{c.name}</h5>
                                 <p className="font-medium">{listingTitle(c) || "Role not published"}</p>
                                 <OpeningEvidence opening={c} />
+                                <AgentOpeningCheck campaignId={selected} opening={c} />
+                                <AgentPortalPrep opening={c} />
                                 <div className="flex flex-wrap gap-3">
                                   <a href={c.url || c.provenanceUrl} target="_blank" rel="noreferrer" className="underline">
                                     {c.trackerUrl ? "Check employer page" : "Apply on employer site"}
@@ -1749,6 +1875,8 @@ export default function AgentMode({ navigate, onReauth }) {
                 {/* 4. Calendar Event Creation with Mandatory Review */}
                 <section className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
                   <h2 className="text-xl font-semibold">Schedule interview / follow-up (Google Calendar)</h2>
+                  <AgentInterviewInvite disabled={busy || Boolean(calendarReview)}
+                    onPrefill={(timing) => setCalendarForm((prev) => ({ ...prev, title: prev.title || "Interview", ...timing }))} />
                   <form className="grid gap-2 sm:grid-cols-2" onSubmit={handleCalendarPrepare}>
                     <label className="sm:col-span-2">
                       Title{" "}
@@ -1842,6 +1970,9 @@ export default function AgentMode({ navigate, onReauth }) {
                     </p>
                   )}
                 </section>
+
+                <AgentResumeTools campaignId={selected} openings={discovery?.companies ?? []} activeResumeKey={resumeMeta?.attachmentVersion || resumeMeta?.id || ""} />
+                <AgentApplicationTracker campaigns={campaigns} onReviewCampaign={selectCampaign} />
 
                 {/* 5. Templates & Recipient Suppression */}
                 <section className="grid gap-4 md:grid-cols-2">

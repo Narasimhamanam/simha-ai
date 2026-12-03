@@ -1,0 +1,43 @@
+# Job automation release scope
+
+This change builds on the existing Agent Mode workspace. It is not a promise
+that every employer can be found, verified or applied to through Simha. Test
+with synthetic approval data and controlled recipients before enabling any
+new live traffic. Employer application submission and actual Gmail sending
+remain separate from read-only verification.
+
+| # | Job feature | Scope in this release |
+|---|---|---|
+| 1 | Opening recheck | On-demand exact lookup on supported official ATS boards. An inconclusive check is not a closed role. |
+| 2 | Contact evidence | Published address evidence and mail-domain validation; uncertain sources are not sendable. |
+| 3 | Email vs portal | Separate choices. An official listing without a published address remains portal-only. |
+| 4 | Readiness | Checks Google sender, résumé, draft selection, capacity and worker route availability. Does not certify host uptime. |
+| 5 | Exact approval | Existing recipient and text review plus owner-only download of the exact, unexpired résumé. |
+| 6 | Durable send queue | Recover untouched approved items within the approval window; no replay of uncertain Gmail calls. Always-on hosting is separate. |
+| 7 | Duplicate guard | Existing per-owner recipient and role protections retained; discovery canonicalization reduces duplicate listings. |
+| 8 | Honest delivery | Gmail acceptance, failed, uncertain and portal reports stay distinct. No inbox delivery claim. |
+| 9 | Pause and stop | Pause/resume queued approvals; stop unsent items from a running batch. Does not recall messages in flight or pause a whole account. |
+| 10 | Activity | Bounded batch lifecycle events and per-item outcomes; not a general audit of all historical edits. |
+| 11 | India filters | Existing cities and optional evidence-based work mode, fresher, year, duration, deadline and paid internship filters. |
+| 12 | Match explanations | Published match facts and private role guide, with evidence and explicit missing information. |
+| 13 | Eligibility | Evidence-backed filter and profile explanations; no inferred hard requirements. |
+| 14 | Freshness/deadlines | Current workspace digest shows known deadlines and recently observed verified listings. Scheduled alerts are not wired. |
+| 15 | Shortlist | Canonical official results preferred to duplicate tracker entries. Cross-board coverage is limited. |
+| 16 | Risk signals | Explicit limited warnings tied to listing evidence, not a fraud determination. |
+| 17 | Résumé versions | Owner-encrypted variants plus tailored guidance. Upload a chosen variant as the active file; direct per-application attachment selection is pending. |
+| 18 | ATS review | Inspect real extracted text and warnings for active files and supported variants. No claim about a specific employer ATS. |
+| 19 | Grounded drafts | Role guide produces draft suggestions from stated facts; exact approval still controls what goes out. Separate from existing generated drafts. |
+| 20 | Portal assistant | Prepare and copy an editable answer. No external form autofill, attestation, CAPTCHA or submission. |
+| 21 | Approval inbox | Tracker links to the campaign's exact approval flow, not a separate send bypass. |
+| 22 | Application tracker | Owner-only combined queue, portal and manual job records with manual pipeline updates. |
+| 23 | Replies | Manual status and note updates. No inbox permission or automated reading. |
+| 24 | Follow-up | Workspace suggestions stop once a reply is logged; existing reviewed draft tools remain available. No new reminders or automatic send. |
+| 25 | Interview scheduling | Strict invite time extraction prefills the existing Calendar review form. No event or guest is created without confirmation. |
+| 26 | Interview preparation | Grounded questions and skills for a selected saved role. |
+| 27 | Saved searches/profiles | Private reusable filters and one-click role/city prefill, with campaign save still explicit. |
+| 28 | Weekly application report | Workspace totals from documented tracked sources and dates. No speculative engagement claims or scheduled messages. |
+| 29 | Best-jobs shortlist | On-demand from current user's verified saved snapshots; not a continuous discovery or push service. |
+| 30 | Proof export | Owner-scoped, spreadsheet-safe CSV with available listing and application/source fields. |
+
+See [production gates](production-release.md) for OAuth, billing, backups,
+real provider capacity, uptime and rollback checks.

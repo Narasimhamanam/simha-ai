@@ -5,6 +5,8 @@ const statusLabels = {
   approved: "Approved. Waiting to start.",
   running: "Sending only the emails you approved.",
   recovering: "Checking the status of interrupted deliveries.",
+  paused: "Paused. Simha won’t start another email until you resume.",
+  pausing: "Pause requested. An email already in progress may still finish.",
   completed: "Batch completed.",
   partial: "Batch partially completed. Check each email’s result below.",
   blocked: "Batch blocked. Check the results before creating another batch.",
@@ -15,7 +17,9 @@ const statusLabels = {
 const resultLabels = {
   sent: "Accepted by Gmail",
   pending: "Waiting",
+  failed: "Failed",
   blocked: "Not sent",
+  cancelled: "Cancelled before sending",
   deferred: "Not sent",
   uncertain: "Send unconfirmed",
   review: "Send unconfirmed",
@@ -28,12 +32,15 @@ function statusTime(timestamp) {
 
 export default function AgentBatchStatus({
   batch, busy, gmailUsable, gmailEmail, attachmentVersion, uncertain, refreshError, capacityChanged, invalidPreview,
-  onApprove, onRefresh, onCancel, deliveryAvailable, deliveryNote, actionError, headingRef,
+  onApprove, onRefresh, onCancel, onPause, onResume, onDownloadResume, deliveryAvailable,
+  deliveryNote, actionError, headingRef,
 }) {
   const [now, setNow] = useState(Date.now);
   const previewed = batch.status === "previewed";
   const paced = (batch.outreachMode || batch.outreach_mode) === "auto_send";
-  const nextSend = paced && isBatchInProgress(batch) ? statusTime(batch.nextSendAt) : "";
+  const active = isBatchInProgress(batch);
+  const stopping = Boolean(batch.stopRequestedAt);
+  const nextSend = paced && active && batch.status !== "paused" && !stopping ? statusTime(batch.nextSendAt) : "";
   useEffect(() => {
     if (!previewed) return;
     const expires = parseAgentTimestamp(batch.expiresAt);
@@ -48,6 +55,7 @@ export default function AgentBatchStatus({
       <h4 ref={headingRef} tabIndex={-1} className="font-semibold">{previewed ? "Review exact batch" : "Batch status"}</h4>
       {!previewed && <p role="status">{statusLabels[batch.status] || batch.status}</p>}
       {paced && <p className="text-sm">Auto-send after approval. Approved emails are paced roughly 2–5 minutes apart, subject to hourly and daily limits.</p>}
+      {stopping && active && <p role="status">Stop requested. An email already in progress may still finish.</p>}
       {nextSend && <p className="text-sm">Next eligible send: {nextSend}</p>}
       {batch.message && <p className="text-xs">{batch.message}</p>}
       {uncertain && (
@@ -61,7 +69,11 @@ export default function AgentBatchStatus({
           {actionError && <p role="alert" className="text-sm">{actionError}</p>}
           {!batch.items.length && <p className="text-sm">No drafts can be sent in this preview. Wait for the sending limits to reset, then create a new preview.</p>}
           <p className="text-sm break-words">From: {batch.senderEmail || "No Gmail sender connected"}</p>
-          <p className="text-sm break-words">Attachment on every email: <strong>{batch.resumeFileName}</strong></p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-sm break-words">Attachment on every email: <strong>{batch.resumeFileName}</strong></p>
+            {onDownloadResume && <button type="button" className="btn-ghost" disabled={busy || expired || detailsChanged || invalidPreview}
+              onClick={onDownloadResume}>Download exact attachment</button>}
+          </div>
           <p className="text-xs text-[var(--muted)]">
             {batch.items.length} of {batch.selectedCount} selected drafts are eligible now{paced ? " under the match score and sending limits" : " under the sending limits"}.
             {batch.capacity && ` Remaining at preview: ${batch.capacity.hourlyRemaining} this hour, ${batch.capacity.dailyRemaining} today.`}
@@ -97,6 +109,14 @@ export default function AgentBatchStatus({
           ))}
         </section>
       )}
+      {Array.isArray(batch.audit) && batch.audit.length > 0 && <details className="rounded border border-[var(--border)] p-2 text-sm">
+        <summary className="cursor-pointer font-semibold">Batch activity</summary>
+        <ol className="mt-2 space-y-1">
+          {batch.audit.slice(-16).map((entry, i) => <li key={i}>
+            {statusTime(entry.at || entry.timestamp)} · {String(entry.event || entry.action || entry.type || "Batch updated").replaceAll("_", " ")}
+          </li>)}
+        </ol>
+      </details>}
       <div className="flex flex-wrap gap-2">
         {previewed && (
           <button type="button" className="btn-primary" onClick={onApprove}
@@ -108,6 +128,12 @@ export default function AgentBatchStatus({
           <button type="button" className="btn-ghost" disabled={busy} onClick={onRefresh}>Check batch status</button>}
         {previewed && onCancel &&
           <button type="button" className="btn-ghost" disabled={busy} onClick={onCancel}>Cancel preview</button>}
+        {active && onCancel && !stopping &&
+          <button type="button" className="btn-ghost" disabled={busy} onClick={onCancel}>Stop unsent emails</button>}
+        {batch.status === "approved" && onPause && !stopping &&
+          <button type="button" className="btn-ghost" disabled={busy} onClick={onPause}>Pause batch</button>}
+        {batch.status === "paused" && onResume && !stopping &&
+          <button type="button" className="btn-ghost" disabled={busy || deliveryAvailable === false} onClick={onResume}>Resume approved batch</button>}
       </div>
     </section>
   );

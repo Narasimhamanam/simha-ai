@@ -75,7 +75,7 @@ def test_edit_is_owner_only_revision_checked_and_archive_preserves_ledger(api, m
 def test_active_batch_blocks_edit_and_archive(api, monkeypatch):
     client, db, _ = api
     _, cid, path = setup_campaign(api, monkeypatch)
-    for state in ("approved", "running", "recovering"):
+    for state in ("approved", "running", "recovering", "paused"):
         db.agent_outreach_batches.docs[:] = [
             {"_id": "batch", "userId": "qa-user", "campaignId": cid, "status": state}]
         assert client.patch(path, json=CAMPAIGN).status_code == 409
@@ -120,14 +120,14 @@ def test_approve_cannot_cross_campaign_edit_lease(api, monkeypatch):
         finish_mutation = asyncio.Event()
 
         async def query(filters, *args, **kwargs):
-            if filters.get("status") == {"$in": ["approved", "running", "recovering"]}:
+            if filters.get("status") == {"$in": ["approved", "running", "recovering", "paused"]}:
                 mutation_holds_lease.set()
                 await finish_mutation.wait()
             return await original(filters, *args, **kwargs)
 
         monkeypatch.setattr(db.agent_outreach_batches, "find_one", query)
         changing = asyncio.create_task(agent_campaign_admin._change(db, "qa-user", cid, 0, {"role": "New role"}))
-        await mutation_holds_lease.wait()
+        await asyncio.wait_for(mutation_holds_lease.wait(), timeout=2)
         try:
             with pytest.raises(HTTPException) as overlap:
                 await agent_batches.approve_batch(preview["id"], agent_batches.ApproveBatch(
@@ -157,14 +157,14 @@ def test_worker_never_claims_an_approval_during_a_campaign_mutation(api, monkeyp
 
         async def query(filters, *args, **kwargs):
             existing = await original(filters, *args, **kwargs)
-            if filters.get("status") == {"$in": ["approved", "running", "recovering"]}:
+            if filters.get("status") == {"$in": ["approved", "running", "recovering", "paused"]}:
                 mutation_holds_lease.set()
                 await finish_mutation.wait()
             return existing
 
         monkeypatch.setattr(db.agent_outreach_batches, "find_one", query)
         changing = asyncio.create_task(agent_campaign_admin._change(db, "qa-user", cid, 0, {"role": "New role"}))
-        await mutation_holds_lease.wait()
+        await asyncio.wait_for(mutation_holds_lease.wait(), timeout=2)
         # Simulate a stalled approval write landing after the edit's active check.
         batch = db.agent_outreach_batches.docs[0]
         assert batch["_id"] == preview["id"]

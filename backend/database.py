@@ -144,6 +144,8 @@ async def ensure_indexes():
             await database.agent_hourly_caps.create_index("expiresAt", expireAfterSeconds=0)
             await database.agent_website_applications.create_index([("userId", 1), ("campaignId", 1), ("appliedAt", -1)])
             await database.agent_opening_snapshots.create_index("purgeAt", expireAfterSeconds=0)
+            await database.agent_opening_snapshots.create_index([("userId", 1), ("observedAt", -1)])
+            await database.agent_application_tracking.create_index([("userId", 1), ("updatedAt", -1)])
             await database.agent_suppressions.create_index([("userId", 1), ("email", 1)], unique=True)
             await database.agent_templates.create_index([("userId", 1), ("createdAt", -1)])
             await database.agent_daily_caps.create_index([("userId", 1), ("istDate", 1)])

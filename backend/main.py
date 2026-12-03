@@ -120,11 +120,17 @@ from routes.agent_mode import agent_user, router as agent_router, scheduled_emai
 from routes.agent_applications import router as agent_applications_router
 from routes.agent_batches import delivery_enabled, router as agent_batches_router, worker_mode
 from routes.agent_campaign_admin import router as agent_campaign_admin_router
+from routes.agent_tracker import router as agent_tracker_router
+from routes.agent_resume_tools import router as agent_resume_tools_router
+from routes.agent_job_preferences import router as agent_job_preferences_router
 from outreach_worker_main import run_outreach_worker
 app.include_router(agent_router)
 app.include_router(agent_applications_router)
 app.include_router(agent_batches_router)
 app.include_router(agent_campaign_admin_router)
+app.include_router(agent_tracker_router)
+app.include_router(agent_resume_tools_router)
+app.include_router(agent_job_preferences_router)
 app.include_router(razorpay_router)
 app.include_router(payments_router)
 app.include_router(admin_router)
@@ -247,8 +253,12 @@ async def stream_chat(request: ChatRequest, req: Request, user: dict = Depends(g
         chat_id = str(created.inserted_id)
     key = owned(chat_id, user)
     chat = await collection.find_one(key, {"messages": {"$slice": -24}})
+    def missing_chat():
+        detail = {"code": "CHAT_NOT_FOUND", "message": "This chat is no longer available. Start a new workspace to send your message."}
+        return HTTPException(404, detail if canonical else "Chat not found.")
+
     if chat is None:
-        raise HTTPException(404, "Chat not found.")
+        raise missing_chat()
     history = []
     for turn in chat.get("messages", []):
         if turn.get("role") == "user":
@@ -256,7 +266,10 @@ async def stream_chat(request: ChatRequest, req: Request, user: dict = Depends(g
         elif history and turn.get("role") == "assistant":
             history[-1]["assistant"] = turn.get("content", "")[:2000]
     user_turn = {"id": uuid.uuid4().hex, "role": "user", "content": raw_message, "file": request.file_name}
-    await collection.update_one(key, {"$push": {"messages": user_turn}, "$set": {"updated_at": now}})
+    written = await collection.update_one(key, {"$push": {"messages": user_turn}, "$set": {"updated_at": now}})
+    if not written.matched_count:
+        # A concurrent delete between lookup and write must not invoke the provider.
+        raise missing_chat()
     reply_id = uuid.uuid4().hex
 
     async def events():

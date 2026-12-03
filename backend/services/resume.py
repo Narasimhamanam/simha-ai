@@ -244,7 +244,7 @@ async def _redact_outreach(db, uid: str, version: str, now: datetime.datetime) -
         {"metadata.resumeVersion": version}, {"metadata.privacyResumeVersion": version},
     ]}
     await db.agent_outreach_batches.update_many(
-        {**owner_version, "status": {"$in": ["previewed", "approved"]}},
+        {**owner_version, "status": {"$in": ["previewed", "approved", "paused"]}},
         {"$set": {"status": "cancelled", "resumeRevoked": True, "cancelReason": "Résumé deleted", "updatedAt": now}},
     )
     await db.agent_send_queue.update_many(

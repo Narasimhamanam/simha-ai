@@ -44,3 +44,9 @@ test("job titles distinguish listings and records at the same website URL", () =
   assert.equal(findWebsiteApplication(data, other), undefined);
   assert.deepEqual(normalizeWebsiteApplications(data), data);
 });
+
+test("a paused approval stays active and prevents opening another sending batch", () => {
+  const paused = { id: "paused", status: "paused" };
+  const completed = { id: "latest", status: "completed" };
+  assert.equal(mostRelevantBatch([completed, paused]), paused);
+});

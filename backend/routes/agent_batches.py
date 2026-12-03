@@ -5,9 +5,10 @@ import json
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo import ReturnDocument
 
@@ -25,7 +26,8 @@ PACED_DISPATCH_MINUTES = 90
 _PUBLIC_FIELDS = (
     "campaignId", "status", "previewHash", "expiresAt", "items", "results", "senderEmail",
     "resumeFileName", "resumeVersion", "selectedCount", "deferredCount", "capacity",
-    "createdAt", "approvedAt", "finishedAt", "outreachMode", "nextSendAt", "minMatchScore",
+    "createdAt", "approvedAt", "startedAt", "finishedAt", "outreachMode", "nextSendAt", "minMatchScore",
+    "pausedAt", "resumedAt", "stopRequestedAt",
 )
 
 
@@ -61,9 +63,19 @@ class ApproveBatch(BaseModel):
 
 def _present(batch: dict, *, history: bool = False) -> dict:
     response = {"id": batch["_id"], **{k: batch[k] for k in _PUBLIC_FIELDS if k in batch}}
-    for key in ("expiresAt", "createdAt", "approvedAt", "finishedAt", "nextSendAt"):
+    for key in ("expiresAt", "createdAt", "approvedAt", "startedAt", "finishedAt", "nextSendAt",
+                "pausedAt", "resumedAt", "stopRequestedAt"):
         if isinstance(response.get(key), datetime):
             response[key] = _aware(response[key])
+    # Only bounded, known audit event names/timestamps are serialized, never bodies or tokens.
+    history_events = [{"event": event, "at": response[field]}
+                      for event, field in (("previewed", "createdAt"), ("approved", "approvedAt"),
+                                           ("started", "startedAt"), ("finished", "finishedAt"))
+                      if isinstance(response.get(field), datetime)]
+    for entry in batch.get("deliveryAudit", [])[-20:]:
+        if entry.get("event") in ("paused", "resumed", "stop_requested") and isinstance(entry.get("at"), datetime):
+            history_events.append({"event": entry["event"], "at": _aware(entry["at"])})
+    response["audit"] = sorted(history_events, key=lambda event: event["at"])
     if response["status"] == "recovering":
         response["status"] = "running"
     if history:
@@ -197,7 +209,8 @@ async def approve_batch(batch_id: str, data: ApproveBatch, user=Depends(agent_us
     await require_active_campaign(db, uid, row["campaignId"])
     if not secrets.compare_digest(row.get("previewHash", ""), data.previewHash):
         raise HTTPException(409, "This preview changed. Review the batch again.")
-    if row["status"] in ("approved", "running", "recovering", "completed", "partial", "blocked", "interrupted"):
+    if (row["status"] in ("approved", "paused", "running", "recovering", "completed", "partial", "blocked", "interrupted")
+            or (row["status"] == "cancelled" and row.get("approvedAt"))):
         return _present(row)  # a retry observes the same approval, it never creates another set of deliveries
     delivery = await delivery_readiness(db)
     if not delivery["deliveryAvailable"]:
@@ -258,18 +271,119 @@ async def batch_status(batch_id: str, user=Depends(agent_user)):
     return {**_present(row), **(await delivery_readiness(db))}
 
 
+@router.get("/batches/{batch_id}/preview-resume")
+async def preview_resume(batch_id: str, user=Depends(agent_user)):
+    from services.resume import get_resume_attachment
+
+    db, uid = _get_db(), user["uid"]
+    row = await db.agent_outreach_batches.find_one({"_id": batch_id, "userId": uid})
+    if not row:
+        raise HTTPException(404, "Batch not found.")
+    if row.get("status") != "previewed" or _aware(row["expiresAt"]) <= datetime.now(timezone.utc):
+        raise HTTPException(409, "Review an active batch to preview its résumé.")
+    await require_active_campaign(db, uid, row["campaignId"], int(row.get("campaignRevision") or 0))
+    await _assert_sender_and_resume(uid, row["senderEmail"], row["resumeVersion"])
+    data, filename, mime = await get_resume_attachment(uid, row["resumeVersion"])
+    disposition = "inline" if mime == "application/pdf" else "attachment"
+    return Response(data, media_type=mime, headers={
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}",
+    })
+
+
+def _audit_update(event: str, now: datetime) -> dict:
+    return {"deliveryAudit": {"$each": [{"event": event, "at": now}], "$slice": -20}}
+
+
+@router.post("/batches/{batch_id}/pause")
+async def pause_batch(batch_id: str, user=Depends(agent_user)):
+    db = _get_db()
+    key = {"_id": batch_id, "userId": user["uid"]}
+    now = datetime.now(timezone.utc)
+    row = await db.agent_outreach_batches.find_one_and_update(
+        {**key, "status": "approved", "executeBefore": {"$gt": now}, "stopRequestedAt": None},
+        {"$set": {"status": "paused", "pausedAt": now}, "$push": _audit_update("paused", now)},
+        return_document=ReturnDocument.AFTER,
+    )
+    if row:
+        return _present(row)
+    current = await db.agent_outreach_batches.find_one(key)
+    if not current:
+        raise HTTPException(404, "Batch not found.")
+    if current["status"] == "paused":
+        return _present(current)
+    raise HTTPException(409, "Only queued batches can be paused. Use Stop unsent emails if delivery has started.")
+
+
+@router.post("/batches/{batch_id}/resume")
+async def resume_batch(batch_id: str, user=Depends(agent_user)):
+    db, uid = _get_db(), user["uid"]
+    key = {"_id": batch_id, "userId": uid}
+    current = await db.agent_outreach_batches.find_one(key)
+    if not current:
+        raise HTTPException(404, "Batch not found.")
+    if current["status"] != "paused":
+        raise HTTPException(409, "This batch is not paused.")
+    if _aware(current["executeBefore"]) <= datetime.now(timezone.utc):
+        raise HTTPException(409, "The approval window expired. Review a new batch.")
+    if current.get("resumeRevoked") or not secrets.compare_digest(_hash(current), current.get("previewHash", "")):
+        raise HTTPException(409, "The approved résumé or batch changed. Review a new batch.")
+    expected_revision = int(current.get("campaignRevision") or 0)
+    await _assert_sender_and_resume(uid, current["senderEmail"], current["resumeVersion"])
+    readiness = await delivery_readiness(db)
+    if not readiness["deliveryAvailable"]:
+        raise HTTPException(503, readiness["deliveryReason"])
+    async with campaign_write_guard(db, uid, current["campaignId"], expected_revision) as held:
+        await confirm_campaign_write_guard(db, held)
+        now = datetime.now(timezone.utc)
+        row = await db.agent_outreach_batches.find_one_and_update(
+            {**key, "status": "paused", "pausedAt": current["pausedAt"],
+             "executeBefore": {"$gt": now}, "stopRequestedAt": None, "resumeRevoked": {"$ne": True}},
+            {"$set": {"status": "approved", "resumedAt": now}, "$push": _audit_update("resumed", now)},
+            return_document=ReturnDocument.AFTER,
+        )
+    if not row:
+        raise HTTPException(409, "The batch changed. Check its current status.")
+    return _present(row)
+
+
 @router.post("/batches/{batch_id}/cancel")
 async def cancel_batch(batch_id: str, user=Depends(agent_user)):
     db, uid = _get_db(), user["uid"]
     key = {"_id": batch_id, "userId": uid}
     now = datetime.now(timezone.utc)
-    row = await db.agent_outreach_batches.find_one_and_update(
-        {**key, "status": {"$in": ["previewed", "approved"]}},
-        {"$set": {"status": "cancelled", "finishedAt": now, "items": [], "purgeAt": None}},
-        return_document=ReturnDocument.AFTER,
-    )
-    if row:
-        return _present(row)
-    if not await db.agent_outreach_batches.find_one(key):
-        raise HTTPException(404, "Batch not found.")
-    raise HTTPException(409, "This batch has already started or finished.")
+    for _ in range(3):  # An approved batch can be claimed or parked during this request.
+        current = await db.agent_outreach_batches.find_one(key)
+        if not current:
+            raise HTTPException(404, "Batch not found.")
+        status = current["status"]
+        if status == "cancelled" or current.get("stopRequestedAt"):
+            return _present(current)
+        if status not in ("previewed", "paused", "approved", "running", "recovering"):
+            raise HTTPException(409, "This batch has already finished.")
+        fields = {"stopRequestedAt": now}
+        if status in ("previewed", "paused", "approved"):
+            fields.update(status="cancelled", finishedAt=now, nextSendAt=None, purgeAt=None)
+            results = list(current.get("results", []))
+            if status == "previewed":
+                fields["items"] = []
+            else:
+                recorded = {item["draftId"] for item in results}
+                results.extend({"draftId": item["draftId"], "company": item["company"],
+                                "status": "blocked", "error": "Cancelled before delivery."}
+                               for item in current.get("items", []) if item["draftId"] not in recorded)
+                fields["results"] = results
+        row = await db.agent_outreach_batches.find_one_and_update(
+            {**key, "status": status, "stopRequestedAt": None},
+            {"$set": fields, "$push": _audit_update("stop_requested", now)},
+            return_document=ReturnDocument.AFTER,
+        )
+        if row:
+            if status in ("approved", "paused"):
+                await db.agent_send_queue.update_many(
+                    {"userId": uid, "outreachBatchId": batch_id, "status": "queued"},
+                    {"$set": {"status": "failed", "lastError": "Cancelled before delivery.", "updatedAt": now}},
+                )
+            return _present(row)
+    raise HTTPException(409, "The batch changed. Check its current status.")

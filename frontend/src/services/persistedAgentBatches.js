@@ -1,4 +1,4 @@
-const activeStatuses = new Set(["approved", "running", "recovering"]);
+const activeStatuses = new Set(["approved", "running", "recovering", "paused"]);
 
 export function isBatchInProgress(batch) {
   return activeStatuses.has(batch?.status);

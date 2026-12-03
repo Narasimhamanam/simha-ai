@@ -61,7 +61,7 @@ async def _heartbeat(db, batch, token):
     updated = await db.agent_outreach_batches.update_one(
         {"_id": batch["_id"], "userId": batch["userId"], "status": "running",
          "leaseToken": token, "leaseUntil": {"$gt": now}, "executeBefore": {"$gt": now},
-         "resumeRevoked": {"$ne": True}},
+         "resumeRevoked": {"$ne": True}, "stopRequestedAt": None},
         {"$set": {"leaseUntil": now + LEASE}})
     return bool(updated.matched_count)
 
@@ -90,14 +90,15 @@ async def _reserve_pacing_slot(db, batch: dict, token: str):
         return False
     updated = await db.agent_outreach_batches.update_one(
         {"_id": batch["_id"], "userId": batch["userId"], "leaseToken": token,
-         "status": "running", "resumeRevoked": {"$ne": True}, "executeBefore": {"$gt": now}},
+         "status": "running", "resumeRevoked": {"$ne": True}, "executeBefore": {"$gt": now},
+         "stopRequestedAt": None},
         {"$set": {"nextSendAt": next_send}},
     )
     return bool(updated.matched_count)
 
 
 async def _expire_interrupted(db, batch):
-    """Never resume an abandoned run. Read terminal evidence; hold in-flight sends for review."""
+    """Recover only untouched approved work; hold prior in-flight attempts for review."""
     now = _now()
     claim = await db.agent_outreach_batches.find_one_and_update(
         {"_id": batch["_id"], "userId": batch["userId"], "status": batch["status"],
@@ -107,7 +108,8 @@ async def _expire_interrupted(db, batch):
     if not claim:
         return None
     known = {r["draftId"]: r for r in claim.get("results", [])}
-    can_resume = (_is_auto(claim) and not claim.get("resumeRevoked")
+    stopping = bool(claim.get("stopRequestedAt"))
+    can_resume = (not stopping and not claim.get("resumeRevoked")
                   and _utc(claim["executeBefore"]) > now)
     for item in claim["items"]:
         delivery = await db.agent_send_queue.find_one({
@@ -137,18 +139,23 @@ async def _expire_interrupted(db, batch):
             known[item["draftId"]] = _result(item, "blocked", error="Approval expired or worker interrupted. Review again.")
     results = list(known.values())
     if can_resume and len(results) < len(claim["items"]):
-        next_send = await _owner_next_send_at(db, batch["userId"])
+        next_send = await _owner_next_send_at(db, batch["userId"]) if _is_auto(claim) else None
         status = "approved"
         fields = {"status": status, "results": results, "nextSendAt": next_send}
     else:
         # Never replay an uncertain attempt, including if a user later
         # reports that the mailbox did not show it.
-        status = "interrupted"
+        status = "cancelled" if stopping else "interrupted"
         fields = {"status": status, "results": results, "nextSendAt": None, "finishedAt": _now()}
-    await db.agent_outreach_batches.update_one(
-        {"_id": batch["_id"], "userId": batch["userId"], "status": "recovering",
-         "recoveryToken": claim["recoveryToken"]},
-        {"$set": fields})
+    recovery_key = {"_id": batch["_id"], "userId": batch["userId"], "status": "recovering",
+                    "recoveryToken": claim["recoveryToken"]}
+    updated = await db.agent_outreach_batches.update_one(
+        {**recovery_key, "stopRequestedAt": claim.get("stopRequestedAt")}, {"$set": fields})
+    if not updated.matched_count:
+        # A stop raced with recovery. Release this recovery claim for immediate
+        # reprocessing without promoting remaining work back to approved.
+        await db.agent_outreach_batches.update_one(recovery_key, {"$set": {"leaseUntil": _now()}})
+        return None
     return {"id": batch["_id"], "status": status, "results": results}
 
 
@@ -162,8 +169,10 @@ async def _run_approved(db, candidate):
     try:
         now = _now()
         batch = await db.agent_outreach_batches.find_one_and_update(
-            {"_id": identifier, "userId": uid, "status": "approved", "executeBefore": {"$gt": now}},
-            {"$set": {"status": "running", "leaseToken": token, "leaseUntil": now + LEASE, "startedAt": now}},
+            {"_id": identifier, "userId": uid, "status": "approved", "executeBefore": {"$gt": now},
+             "stopRequestedAt": None},
+            {"$set": {"status": "running", "leaseToken": token, "leaseUntil": now + LEASE,
+                      "startedAt": candidate.get("startedAt") or now}},
             return_document=ReturnDocument.AFTER)
         if not batch:
             return None
@@ -179,14 +188,24 @@ async def _run_approved(db, candidate):
         for item in batch["items"]:
             if item["draftId"] in finished:
                 continue
+            current = await db.agent_outreach_batches.find_one(
+                {"_id": identifier, "userId": uid}, {"stopRequestedAt": 1})
+            if (current or {}).get("stopRequestedAt"):
+                recorded = {result["draftId"] for result in results}
+                results.extend(_result(remaining, "blocked", error="Cancelled before delivery.")
+                               for remaining in batch["items"] if remaining["draftId"] not in recorded)
+                break
             if _is_auto(batch):
                 next_send = await _owner_next_send_at(db, uid)
                 if next_send and next_send > _now() and next_send < _utc(batch["executeBefore"]):
                     parked = await db.agent_outreach_batches.update_one(
-                        {"_id": identifier, "userId": uid, "status": "running", "leaseToken": token},
+                        {"_id": identifier, "userId": uid, "status": "running", "leaseToken": token,
+                         "stopRequestedAt": None},
                         {"$set": {"status": "approved", "nextSendAt": next_send, "results": results}})
-                    return ({"id": identifier, "status": "approved", "nextSendAt": next_send,
-                             "results": results} if parked.matched_count else None)
+                    if parked.matched_count:
+                        return {"id": identifier, "status": "approved", "nextSendAt": next_send, "results": results}
+                    # If a stop arrived while parking, the send guard below
+                    # blocks this item, then the next iteration records the rest.
                 if next_send and next_send >= _utc(batch["executeBefore"]):
                     results.append(_result(item, "blocked", error="The pacing window exceeds this batch’s approval. Review again."))
                     continue
@@ -208,8 +227,9 @@ async def _run_approved(db, candidate):
                     idempotency_key=scoped_key, outreach_batch_id=identifier, discovered_role_key=send_queue.discovered_role_key(item),
                     metadata={"revision": item["revision"], "resumeVersion": batch["resumeVersion"],
                               "campaignRevision": int(batch.get("campaignRevision") or 0),
-                              "senderEmail": batch["senderEmail"]})
-                same_pending = (_is_auto(batch) and queued.get("sameBatch") and queued["status"] == "queued")
+                              "senderEmail": batch["senderEmail"], "company": item["company"],
+                              "listingTitle": item.get("listingTitle", ""), "listingUrl": item.get("listingUrl", "")})
+                same_pending = queued.get("sameBatch") and queued["status"] == "queued"
                 if queued.get("duplicate") and not same_pending:
                     result = {**queued, "status": "blocked",
                               "error": "An earlier application already used this opening. No new email was started."}
@@ -232,9 +252,21 @@ async def _run_approved(db, candidate):
         sent = sum(result["status"] == "sent" for result in results)
         status = "completed" if sent == len(results) else "partial" if sent or any(
             r["status"] == "review" for r in results) else "blocked"
+        job = {"_id": identifier, "userId": uid, "status": "running", "leaseToken": token}
+        fields = {"status": status, "results": results, "nextSendAt": None, "finishedAt": _now()}
         done = await db.agent_outreach_batches.update_one(
-            {"_id": identifier, "userId": uid, "status": "running", "leaseToken": token},
-            {"$set": {"status": status, "results": results, "nextSendAt": None, "finishedAt": _now()}})
+            {**job, "stopRequestedAt": None}, {"$set": fields})
+        if not done.matched_count:
+            # If every provider request was already accepted, do not represent
+            # those messages as cancelled. Otherwise retain the actual results.
+            status = "completed" if sent == len(results) else "cancelled"
+            done = await db.agent_outreach_batches.update_one(
+                {**job, "stopRequestedAt": {"$ne": None}}, {"$set": {**fields, "status": status}})
+            if done.matched_count:
+                await db.agent_send_queue.update_many(
+                    {"userId": uid, "outreachBatchId": identifier, "status": "queued"},
+                    {"$set": {"status": "failed", "lastError": "Cancelled before delivery.", "updatedAt": _now()}},
+                )
         return {"id": identifier, "status": status, "results": results} if done.matched_count else None
     finally:
         await db.agent_outreach_locks.update_one({"_id": uid, "leaseToken": token}, {"$set": {"leaseUntil": _now()}})
@@ -252,7 +284,7 @@ async def process_outreach_batches(*, uid=None) -> list[dict]:
         **owners, "status": {"$in": ["running", "recovering"]}, "leaseUntil": {"$lte": now},
     }).to_list(PASS_LIMIT)
     expired += await batches.find({
-        **owners, "status": "approved", "executeBefore": {"$lte": now},
+        **owners, "status": {"$in": ["approved", "paused"]}, "executeBefore": {"$lte": now},
     }).to_list(PASS_LIMIT)
     approved = {**owners, "status": "approved", "executeBefore": {"$gt": now}}
     ready = await batches.find({**approved, "nextSendAt": {"$lte": now}}).sort("approvedAt", 1).to_list(PASS_LIMIT)
