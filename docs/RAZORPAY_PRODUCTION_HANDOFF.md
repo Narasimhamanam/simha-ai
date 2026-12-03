@@ -39,7 +39,7 @@ https://<your-production-backend>.onrender.com/api/webhooks/razorpay
 
 ## Release verification
 
-- Keep `RAZORPAY_TEST_CHECKOUT_ENABLED=false` (or unset) on production. If you need test checkout, opt in only on isolated staging. The billing page now displays whether checkout is unavailable, test, or live.
+- Keep `RAZORPAY_TEST_CHECKOUT_ENABLED=false` (or unset) on production. For an owner-only rehearsal on the public site, set `RAZORPAY_TEST_ALLOWED_EMAILS` to the approved verified account(s), keep `RAZORPAY_LIVE_MODE=false`, and leave the broad test flag off. Clear the allowlist after the rehearsal. Use isolated staging for broader test access. The billing page now displays whether checkout is unavailable, test, or live.
 - Agent Mode and usage quotas read captured Razorpay orders in the selected mode. Older Razorpay data copied into user profiles is not used to grant access. Legacy Cashfree pass behavior is unchanged.
 - Use a dedicated, signed-in staging Pro account. Check that Agent Mode opens before and after Gmail or Calendar authorization, including after a reload. Do not send mail, create real calendar events, or initiate a real payment during a smoke check.
 - Before operating live checkout, confirm the live Razorpay keys and webhook are configured, confirm webhooks reach the production API, and perform an owner-authorized end-to-end payment check. Never share keys or tokens in chat or commit them to the repo.

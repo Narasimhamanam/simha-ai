@@ -67,3 +67,27 @@ class RazorpayReleaseChecks(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"RAZORPAY_KEY_ID": "rzp_test_local", "RAZORPAY_KEY_SECRET": "local",
                                      "RAZORPAY_LIVE_MODE": "false", "RAZORPAY_TEST_CHECKOUT_ENABLED": "true"}):
             self.assertEqual(checkout_mode(), "test")
+
+    async def test_owner_only_test_checkout_does_not_enable_public_checkout(self):
+        from unittest.mock import AsyncMock, patch
+        from routes.razorpay_billing import checkout_mode
+        from services.razorpay_access import active_razorpay_order
+
+        orders = AsyncMock()
+        owner = {"userId": "owner-uid"}
+        with patch.dict("os.environ", {
+            "RAZORPAY_LIVE_MODE": "false",
+            "RAZORPAY_TEST_CHECKOUT_ENABLED": "false",
+            "RAZORPAY_TEST_ALLOWED_EMAILS": "qa@example.test",
+            "RAZORPAY_KEY_ID": "rzp_test_fixture",
+            "RAZORPAY_KEY_SECRET": "local-only",
+        }):
+            self.assertEqual(checkout_mode(" QA@example.test "), "test")
+            self.assertEqual(checkout_mode("other@example.test"), "disabled")
+            self.assertEqual(checkout_mode(), "disabled")
+            self.assertIsNone(await active_razorpay_order(orders, owner, email="other@example.test"))
+            orders.find_one.assert_not_awaited()
+            await active_razorpay_order(orders, owner, email="qa@example.test")
+            self.assertEqual(orders.find_one.call_args.args[0]["mode"], "test")
+            with patch.dict("os.environ", {"RAZORPAY_TEST_ALLOWED_EMAILS": ""}):
+                self.assertEqual(checkout_mode("qa@example.test"), "disabled")

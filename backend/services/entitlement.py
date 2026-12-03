@@ -37,7 +37,7 @@ async def get_user_entitlement(email: str, *, uid: Optional[str] = None) -> Dict
 
     db = _get_db() if uid else None
     if db is not None:
-        order = await active_razorpay_order(db.razorpay_orders, {"userId": uid})
+        order = await active_razorpay_order(db.razorpay_orders, {"userId": uid}, email=email)
         if order:
             expires = order["currentPeriodEnd"]
             if expires.tzinfo is None:
