@@ -8,7 +8,8 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from database import _get_db, get_users_collection
+from database import _get_db
+from services.razorpay_access import active_razorpay_order, razorpay_is_live, razorpay_test_enabled
 from security.auth import get_current_user
 from services.payment.razorpay import matches_capture, valid_signature
 
@@ -25,7 +26,7 @@ def orders():
 
 def credentials():
     """Select provider credentials using the explicit deployment mode."""
-    if os.getenv("RAZORPAY_LIVE_MODE", "").lower() == "true":
+    if razorpay_is_live():
         return live_credentials()
     key = os.getenv("RAZORPAY_KEY_ID", "")
     secret = os.getenv("RAZORPAY_KEY_SECRET")
@@ -36,7 +37,7 @@ def credentials():
 
 def live_credentials():
     """Require a matching live key pair and a configured webhook secret."""
-    if os.getenv("RAZORPAY_LIVE_MODE", "").lower() != "true":
+    if not razorpay_is_live():
         raise HTTPException(503, "Live billing is not enabled.")
     key = os.getenv("RAZORPAY_KEY_ID", "")
     secret = os.getenv("RAZORPAY_KEY_SECRET")
@@ -46,6 +47,18 @@ def live_credentials():
     if not webhook_secret:
         raise HTTPException(503, "Live webhook secret is not configured.")
     return key, secret
+
+
+def checkout_mode():
+    # Test checkout must be intentionally enabled; production is unavailable
+    # until live credentials and webhook secret are configured.
+    if not razorpay_is_live() and not razorpay_test_enabled():
+        return "disabled"
+    try:
+        credentials()
+    except HTTPException:
+        return "disabled"
+    return "live" if razorpay_is_live() else "test"
 
 
 class OrderInput(BaseModel):
@@ -81,9 +94,11 @@ async def create_order(data: OrderInput, user=Depends(get_current_user)):
     plan = plans.get(data.plan)
     if not plan:
         raise HTTPException(422, "Choose an available plan.")
+    mode = checkout_mode()
+    if mode == "disabled":
+        raise HTTPException(503, "Checkout is not available yet.")
     collection = orders()
     receipt = uuid4().hex
-    mode = "live" if os.getenv("RAZORPAY_LIVE_MODE", "").lower() == "true" else "test"
     payload = {"amount": plan["amount"], "currency": "INR", "receipt": receipt}
     order = await provider("POST", "orders", json=payload)
     await collection.insert_one({**payload, "_id": order["id"], "userId": user["uid"],
@@ -102,24 +117,9 @@ async def capture(order, entity, signature=None):
               "currentPeriodStart": now, "currentPeriodEnd": period_end}
     if signature:
         fields["razorpaySignature"] = signature
-    result = await orders().update_one({"_id": order["_id"], "status": {"$ne": "captured"}}, {"$set": fields})
-    if result.modified_count == 1:
-        users_col = get_users_collection()
-        if users_col is not None:
-            selector = {"email": order["userEmail"]} if order.get("userEmail") else {"uid": order["userId"]}
-            await users_col.update_one(
-                selector,
-                {"$set": {
-                    "uid": order["userId"],
-                    "plan": order.get("plan", "pro"),
-                    "subscription_status": "ACTIVE",
-                    "access_started_at": now,
-                    "access_expires_at": period_end,
-                    "is_pro": True,
-                    "updated_at": now,
-                }},
-                upsert=bool(order.get("userEmail")),
-            )
+    # The captured order is the entitlement source of truth. No second
+    # write can leave billing and usage with different access states.
+    await orders().update_one({"_id": order["_id"], "status": {"$ne": "captured"}}, {"$set": fields})
 
 
 @router.post("/api/payments/verify")
@@ -158,12 +158,7 @@ async def webhook(request: Request):
 
 
 async def active_subscription(uid):
-    live = os.getenv("RAZORPAY_LIVE_MODE", "").lower() == "true"
-    mode_filter = {"mode": "live"} if live else {"mode": {"$ne": "live"}}
-    return await orders().find_one({"userId": uid, "status": "captured",
-                                    **mode_filter,
-                                    "currentPeriodEnd": {"$gt": datetime.now(timezone.utc)}},
-                                   sort=[("currentPeriodEnd", -1)])
+    return await active_razorpay_order(orders(), {"userId": uid})
 
 
 async def require_paid_plan(user=Depends(get_current_user)):
@@ -177,4 +172,4 @@ async def billing(user=Depends(get_current_user)):
     active = await active_subscription(user["uid"])
     history = await orders().find({"userId": user["uid"]}, {"razorpaySignature": 0, "userId": 0}).sort("createdAt", -1).to_list(100)
     return {"plan": "pro" if active else "free", "expires": active["currentPeriodEnd"] if active else None,
-            "plans": plans, "payments": history}
+            "plans": plans, "payments": history, "checkout_mode": checkout_mode()}

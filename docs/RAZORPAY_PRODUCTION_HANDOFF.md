@@ -36,3 +36,11 @@ https://<your-production-backend>.onrender.com/api/webhooks/razorpay
 - `CALENDAR_OAUTH_REDIRECT_URI` — e.g. `https://<frontend-origin>/?oauth=calendar`
 - `GOOGLE_SEARCH_API_KEY` / `GOOGLE_SEARCH_CX` — Google Programmable Search Engine for company discovery (optional; degrades gracefully when unset).
 - `AGENT_MAX_SENDS_PER_HOUR` — defaults to `5`.
+
+## Release verification
+
+- Keep `RAZORPAY_TEST_CHECKOUT_ENABLED=false` (or unset) on production. If you need test checkout, opt in only on isolated staging. The billing page now displays whether checkout is unavailable, test, or live.
+- Agent Mode and usage quotas read captured Razorpay orders in the selected mode. Older Razorpay data copied into user profiles is not used to grant access. Legacy Cashfree pass behavior is unchanged.
+- Use a dedicated, signed-in staging Pro account. Check that Agent Mode opens before and after Gmail or Calendar authorization, including after a reload. Do not send mail, create real calendar events, or initiate a real payment during a smoke check.
+- Before operating live checkout, confirm the live Razorpay keys and webhook are configured, confirm webhooks reach the production API, and perform an owner-authorized end-to-end payment check. Never share keys or tokens in chat or commit them to the repo.
+- The scheduled-email worker is disabled unless `AGENT_SCHEDULED_EMAIL_ENABLED=true`. Review the existing pending queue before enabling; deploying the release by itself must not start sending previously scheduled mail.

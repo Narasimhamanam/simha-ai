@@ -49,7 +49,7 @@ async def require_active_premium(
     current_user: dict = Depends(require_authenticated_user),
 ) -> dict:
     """Ensures the caller holds an active Simha 7-Day Pass."""
-    entitlement = await get_user_entitlement(current_user["email"])
+    entitlement = await get_user_entitlement(current_user["email"], uid=current_user.get("uid"))
     if not entitlement.get("is_active"):
         raise HTTPException(
             status_code=403,

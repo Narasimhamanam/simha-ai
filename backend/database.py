@@ -126,6 +126,7 @@ async def ensure_indexes():
     try:
         database = _get_db()
         if database is not None:
+            await database.razorpay_orders.create_index([("userId", 1), ("status", 1), ("currentPeriodEnd", -1)])
             await database.agent_limits.create_index("expires", expireAfterSeconds=0)
             await database.agent_campaigns.create_index([("userId", 1), ("createdAt", -1)])
             await database.agent_drafts.create_index([("userId", 1), ("campaign", 1)])

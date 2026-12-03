@@ -20,6 +20,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
@@ -29,6 +30,13 @@ from services.gmail_oauth import UncertainSendError
 
 
 # ── Minimal in-memory async MongoDB mock for end-to-end route tests ──
+@pytest.fixture(autouse=True)
+def isolated_test_billing(monkeypatch):
+    monkeypatch.setenv("RAZORPAY_TEST_CHECKOUT_ENABLED", "true")
+    monkeypatch.setenv("RAZORPAY_LIVE_MODE", "false")
+    monkeypatch.setenv("AGENT_SCHEDULED_EMAIL_ENABLED", "true")
+
+
 class _Result:
     def __init__(self, matched=0, modified=0, deleted=0, inserted_id=None):
         self.matched_count = matched
@@ -373,13 +381,13 @@ class TestRazorpayStateTransitionsAndWebhooks(unittest.TestCase):
         return hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
 
     @patch.dict(os.environ, {
+        "RAZORPAY_TEST_CHECKOUT_ENABLED": "true",
         "RAZORPAY_KEY_ID": "rzp_test_123",
         "RAZORPAY_KEY_SECRET": "test_secret",
         "RAZORPAY_WEBHOOK_SECRET": "wh_secret",
     })
     def test_webhook_lifecycle_replay_out_of_order_and_wrong_account(self):
         with patch("routes.razorpay_billing._get_db", return_value=self.db), \
-             patch("routes.razorpay_billing.get_users_collection", return_value=self.db.users), \
              patch("routes.razorpay_billing.provider", new_callable=AsyncMock) as mock_rzp:
             mock_rzp.return_value = {"id": "order_Test123"}
 

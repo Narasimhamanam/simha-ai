@@ -64,7 +64,7 @@ async def create_or_sync_session(request: SessionInitRequest, current_user: dict
             print(f"[Auth Route] MongoDB sync notice: {e}")
 
     # 3. Retrieve entitlement
-    entitlement = await get_user_entitlement(email)
+    entitlement = await get_user_entitlement(email, uid=uid)
 
     return {
         "status": "authenticated",
@@ -87,7 +87,7 @@ async def create_or_sync_session(request: SessionInitRequest, current_user: dict
 async def get_session_profile(current_user: dict = Depends(get_current_user)):
     """Returns the authenticated user's profile and active entitlement."""
     email = current_user["email"]
-    entitlement = await get_user_entitlement(email)
+    entitlement = await get_user_entitlement(email, uid=current_user.get("uid"))
     users_col = get_users_collection()
     user_doc = None
     if users_col is not None:

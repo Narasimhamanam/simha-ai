@@ -14,4 +14,6 @@ const result = spawnSync(process.execPath, args, {
   },
 });
 
-process.exit(result.status ?? 0);
+if (result.error) console.error(result.error);
+if (result.signal) console.error(`Build terminated by ${result.signal}`);
+process.exit(result.status ?? 1);

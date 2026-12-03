@@ -20,3 +20,50 @@ class RazorpayChecks(unittest.TestCase):
                            ("status", "authorized"), ("id", None)):
             with self.subTest(key=key):
                 self.assertFalse(matches_capture(order, {**payment, key: value}))
+
+
+class RazorpayReleaseChecks(unittest.IsolatedAsyncioTestCase):
+    async def test_usage_uses_captured_uid_order_even_without_profile_projection(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from services.entitlement import get_user_entitlement
+
+        now = datetime.now(timezone.utc)
+        orders = SimpleNamespace(find_one=AsyncMock(return_value={
+            "plan": "monthly", "currentPeriodStart": now, "currentPeriodEnd": now + timedelta(days=30),
+        }))
+        users = SimpleNamespace(find_one=AsyncMock(return_value={"plan": "FREE"}))
+        with patch("services.entitlement._get_db", return_value=SimpleNamespace(razorpay_orders=orders)), \
+             patch("services.entitlement.get_users_collection", return_value=users), \
+             patch.dict("os.environ", {"RAZORPAY_LIVE_MODE": "true"}):
+            result = await get_user_entitlement("account@example.test", uid="firebase-uid")
+            self.assertTrue(result["is_active"])
+            query = orders.find_one.call_args.args[0]
+            self.assertEqual(query["userId"], "firebase-uid")
+            self.assertEqual(query["mode"], "live")
+            self.assertEqual(query["status"], "captured")
+
+    async def test_inactive_order_does_not_use_old_razorpay_profile_projection(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from services.entitlement import get_user_entitlement
+
+        users = SimpleNamespace(find_one=AsyncMock(return_value={"plan": "monthly", "is_pro": True}))
+        orders = SimpleNamespace(find_one=AsyncMock(return_value=None))
+        with patch("services.entitlement._get_db", return_value=SimpleNamespace(razorpay_orders=orders)), \
+             patch("services.entitlement.get_users_collection", return_value=users):
+            result = await get_user_entitlement("account@example.test", uid="firebase-uid")
+            self.assertFalse(result["is_active"])
+
+    def test_checkout_is_disabled_without_explicit_test_opt_in(self):
+        import os
+        from unittest.mock import patch
+        from routes.razorpay_billing import checkout_mode
+
+        with patch.dict(os.environ, {"RAZORPAY_KEY_ID": "rzp_test_local", "RAZORPAY_KEY_SECRET": "local",
+                                     "RAZORPAY_LIVE_MODE": "false", "RAZORPAY_TEST_CHECKOUT_ENABLED": "false"}):
+            self.assertEqual(checkout_mode(), "disabled")
+        with patch.dict(os.environ, {"RAZORPAY_KEY_ID": "rzp_test_local", "RAZORPAY_KEY_SECRET": "local",
+                                     "RAZORPAY_LIVE_MODE": "false", "RAZORPAY_TEST_CHECKOUT_ENABLED": "true"}):
+            self.assertEqual(checkout_mode(), "test")

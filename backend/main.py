@@ -78,16 +78,17 @@ async def lifespan(app: FastAPI):
     # Startup: ensure database indexes and start background queue worker
     await ensure_indexes()
     stop_event = asyncio.Event()
-    worker_task = asyncio.create_task(_queue_worker_loop(stop_event))
+    worker_task = asyncio.create_task(_queue_worker_loop(stop_event)) if scheduled_email_enabled() else None
     try:
         yield
     finally:
         stop_event.set()
-        worker_task.cancel()
-        try:
-            await worker_task
-        except asyncio.CancelledError:
-            pass
+        if worker_task:
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(
@@ -112,7 +113,7 @@ app.add_middleware(
 # ROUTERS
 # -----------------------------------
 from routes.razorpay_billing import router as razorpay_router
-from routes.agent_mode import agent_user, router as agent_router
+from routes.agent_mode import agent_user, router as agent_router, scheduled_email_enabled
 app.include_router(agent_router)
 app.include_router(razorpay_router)
 app.include_router(payments_router)
@@ -156,7 +157,7 @@ async def fetch_user_usage(email: str, user: dict = Depends(get_current_user)):
         raise HTTPException(404, "Account not found.")
     email = user["email"]
     """Returns combined entitlement and daily usage stats for the user."""
-    summary = await get_usage_summary(email)
+    summary = await get_usage_summary(email, uid=user.get("uid"))
     # Return backward-compatible fields along with new SaaS metrics
     summary["credits"] = 999.0 if summary.get("is_premium") else max(0.0, float(summary["messages_limit"] - summary["messages_used"]))
     summary["is_pro"] = summary.get("is_premium", False)
@@ -169,7 +170,7 @@ async def fetch_user_entitlement(email: str, user: dict = Depends(get_current_us
         raise HTTPException(404, "Account not found.")
     email = user["email"]
     """Returns active pass and expiration details for the user."""
-    return await get_user_entitlement(email)
+    return await get_user_entitlement(email, uid=user.get("uid"))
 
 
 # -----------------------------------
@@ -281,7 +282,7 @@ async def stream_chat(request: ChatRequest, req: Request, user: dict = Depends(g
                 with anyio.CancelScope(shield=True):
                     await collection.update_one(key, {"$push": {"messages": turn}})
         if finished:
-            summary = await get_usage_summary(user_id)
+            summary = await get_usage_summary(user_id, uid=user.get("uid"))
             yield "done", {"finish_reason": "stop", "usage": {"used": summary["messages_used"],
                                                                "limit": summary["messages_limit"]}}
 

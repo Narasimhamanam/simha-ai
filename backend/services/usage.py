@@ -41,7 +41,7 @@ def reserve_quota(kind):
             raise HTTPException(503, "Usage storage unavailable.")
         email = user["email"]
         day = datetime.now(timezone.utc).date().isoformat()
-        premium = (await get_user_entitlement(email)).get("is_active", False)
+        premium = (await get_user_entitlement(email, uid=user.get("uid"))).get("is_active", False)
         field = "document_requests" if kind == "document" else "messages_count"
         if kind == "document":
             limit = PREMIUM_DAILY_DOCS if premium else FREE_DAILY_DOCS
@@ -155,11 +155,11 @@ async def record_user_usage(
     )
 
 
-async def get_usage_summary(email: str) -> dict:
+async def get_usage_summary(email: str, *, uid: str | None = None) -> dict:
     """
     Returns usage information for the frontend dashboard and status pills.
     """
-    entitlement = await get_user_entitlement(email)
+    entitlement = await get_user_entitlement(email, uid=uid)
     is_premium = entitlement.get("is_active", False)
 
     message_limit = PREMIUM_DAILY_MESSAGES if is_premium else FREE_DAILY_MESSAGES

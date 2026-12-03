@@ -627,8 +627,14 @@ async def create_follow_up_draft(identifier: str, data: FollowUpInput, user=Depe
     return follow_up
 
 
+def scheduled_email_enabled():
+    return os.getenv("AGENT_SCHEDULED_EMAIL_ENABLED", "").lower() == "true"
+
+
 @router.post("/drafts/{identifier}/schedule")
 async def schedule_draft_send(identifier: str, data: ScheduleSendInput, user=Depends(agent_user)):
+    if not scheduled_email_enabled():
+        raise HTTPException(503, "Scheduled email is not enabled on this deployment.")
     db = _get_db()
     uid = user["uid"]
     draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid, "status": "Approved"})
@@ -669,6 +675,8 @@ async def schedule_draft_send(identifier: str, data: ScheduleSendInput, user=Dep
 
 @router.post("/queue/process-due")
 async def process_user_due_jobs(user=Depends(agent_user)):
+    if not scheduled_email_enabled():
+        raise HTTPException(503, "Scheduled email is not enabled on this deployment.")
     from services.send_queue import process_due_jobs
     results = await process_due_jobs(uid=user["uid"])
     return {"processed": len(results), "results": results}
