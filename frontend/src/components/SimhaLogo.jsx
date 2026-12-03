@@ -1,5 +1,9 @@
-import {useId} from "react";
-export default function SimhaLogo({size="md",showWordmark=true,showTagline=true,className="",variant="mono"}) {
- const id=useId(), pixels={xs:18,sm:24,md:32,lg:40,xl:52}[size] || 32;
- return <span className={`inline-flex items-center gap-2.5 ${className}`}><svg aria-hidden="true" width={pixels} height={pixels} viewBox="0 0 64 64" className="text-[var(--primary)]"><defs><linearGradient id={id} x2="1" y2="1"><stop stopColor="var(--primary)"/><stop offset="1" stopColor="var(--accent)"/></linearGradient></defs><path fillRule="evenodd" fill={variant==="gradient" ? `url(#${id})` : "currentColor"} d="M32 3 42 8 53 7 54 18 61 29 54 45 42 53 32 61 22 53 10 45 3 29 10 18 11 7 22 8Z M15 15 17 26 23 36 27 34 23 26 20 20Z M49 15 44 20 41 26 37 34 41 36 47 26Z M18 28 26 32 26 28 21 24Z M46 28 43 24 38 28 38 32Z M25 38 32 45 39 38 35 37 29 37Z M24 46 32 54 40 46 32 49Z"/></svg>{showWordmark && <span><strong>Simha AI</strong>{showTagline && <small className="block text-[var(--muted)]">Multi-agent workspace</small>}</span>}</span>;
+export default function SimhaLogo({ size = "md", showWordmark = true, showTagline = true, className = "" }) {
+  const pixels = { xs: 20, sm: 30, md: 36, lg: 42, xl: 54 }[size] || 36;
+  return (
+    <span className={`inline-flex items-center gap-2.5 ${className}`}>
+      <img src="/favicon.svg" width={pixels} height={pixels} alt={showWordmark ? "" : "Simha AI"} />
+      {showWordmark && <span><strong className="tracking-tight">Simha AI</strong>{showTagline && <small className="block text-[var(--muted)]">Multi-agent workspace</small>}</span>}
+    </span>
+  );
 }
