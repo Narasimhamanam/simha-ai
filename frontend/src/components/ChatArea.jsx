@@ -13,7 +13,7 @@ import API from "../services/api";
 import { BACKEND_URL } from "../services/backendUrl.js";
 import { readEvents } from "../services/chatStream";
 import VoiceInput from "./VoiceInput";
-import SimhaCanvas3D from "./3d/SimhaCanvas3D";
+import SimhaLogo from "./SimhaLogo";
 
 function generateChatTitle(q) {
   const c = q.trim().replace(/[^\w\s]/gi, "").trim();
@@ -368,7 +368,7 @@ export default function ChatArea({
   const hasMessages = (activeChat?.messages || []).length > 0;
 
   return (
-    <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden relative bg-[var(--bg)]">
+    <div className="workspace-chat flex-1 flex flex-col h-full min-w-0 overflow-hidden relative">
       
       {/* ── QUOTA WARNING BANNER ── */}
       {quotaReached && (
@@ -398,17 +398,14 @@ export default function ChatArea({
               transition={{ duration: 0.5 }}
               className="flex flex-col items-center text-center pt-2 sm:pt-6"
             >
-              {/* 3D Simha Guardian Core */}
-              <div className="w-full max-w-sm h-44 sm:h-48 mb-3 relative flex items-center justify-center pointer-events-auto">
-                <SimhaCanvas3D selectedAgent={selectedAgent} onSelectAgent={setSelectedAgent} mode="workspace" />
-              </div>
+              <div className="workspace-mark"><SimhaLogo size="xl" showWordmark={false} /></div>
 
               {/* Greeting */}
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight mb-2 text-[var(--text)]">
-                How can Simha AI assist you today?
+                What would you like to work on?
               </h1>
               <p className="text-xs text-[var(--muted)] max-w-md mb-8 leading-relaxed">
-                Autonomous multi-agent intelligence for software engineering, study, document research, and execution.
+                Ask a question or choose a starting point below.
               </p>
 
               {/* Dynamic suggestion chips */}
@@ -417,7 +414,7 @@ export default function ChatArea({
                   <button
                     key={i}
                     onClick={() => handleSend(s.text)}
-                    className="glass-panel !rounded-full px-4 py-2 text-xs font-medium text-[var(--text)] hover:text-[var(--text)] hover:border-[var(--border-strong)] transition-colors"
+                    className="workspace-prompt glass-panel !rounded-full px-4 py-2 text-xs font-medium text-[var(--text)] hover:text-[var(--text)] hover:border-[var(--border-strong)] transition-colors"
                   >
                     {s.text}
                   </button>

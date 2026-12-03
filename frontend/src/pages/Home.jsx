@@ -376,7 +376,7 @@ export default function Home() {
 
   // 3. AUTHENTICATED SIMHA AI WORKSPACE (IMMEDIATELY ACCESSIBLE)
   return (
-    <div className="fixed inset-0 flex overflow-hidden text-sm bg-[var(--bg)] text-[var(--text)]">
+    <div className="workspace-shell fixed inset-0 flex overflow-hidden text-sm bg-[var(--bg)] text-[var(--text)]">
       <ConnectionStatus theme={theme} />
 
       <Sidebar

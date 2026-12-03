@@ -194,3 +194,107 @@
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 .markdown-content{font:400 16px/1.65 var(--font-ui);max-width:72ch}.markdown-content code{font:400 13.5px/1.6 var(--font-mono)}
+
+.liquid-hero {
+  max-width: 76rem;
+  margin: auto;
+  padding: clamp(3rem, 8vw, 7rem) 6%;
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  align-items: center;
+  gap: 3rem;
+}
+.liquid-intro h1 {
+  font-size: clamp(3.3rem, 6.4vw, 6rem);
+  line-height: .97;
+  letter-spacing: -.065em;
+  font-weight: 650;
+}
+.liquid-intro em {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  color: var(--primary);
+}
+.liquid-intro p {
+  max-width: 26rem;
+  margin: 1.5rem 0 2rem;
+  line-height: 1.7;
+  color: var(--muted);
+}
+.liquid-link { padding: .7rem .25rem; text-decoration: underline; text-underline-offset: .35em; }
+.liquid-art {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1.16;
+  border-radius: 34% 48% 36% 46%;
+  background: radial-gradient(ellipse at 40% 53%, var(--primary-glow), transparent 68%);
+}
+.liquid-orbit, .liquid-orbit::before, .liquid-orbit::after {
+  position: absolute;
+  inset: 8%;
+  content: "";
+  border-radius: 38% 59% 43% 53%;
+  border: 1px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  background: linear-gradient(140deg, #ffffff26, transparent 35%, var(--primary-glow) 78%, #ffffff26);
+  box-shadow: inset 2px 2px 4px #ffffff40, inset -3px -5px 15px var(--primary-glow);
+}
+.liquid-orbit::before { transform: rotate(40deg); }
+.liquid-orbit::after { transform: rotate(-35deg); }
+.liquid-art img { position: relative; width: 34%; height: auto; transform: rotate(-7deg); filter: drop-shadow(0 16px 15px #0004); }
+.glass-panel, .zero-g-composer {
+  background-color: color-mix(in srgb, var(--surface) 87%, transparent);
+  background-image: linear-gradient(125deg, #ffffff0c, transparent 48%);
+  box-shadow: inset 0 1px 0 #ffffff20, 0 8px 26px #0001;
+  backdrop-filter: blur(14px) saturate(125%);
+}
+#agents { scroll-margin-top: 4rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .liquid-orbit { animation: liquid-settle 2.6s ease-out both; }
+  @keyframes liquid-settle { from { transform: rotate(-19deg) scale(.92); } to { transform: rotate(0) scale(1); } }
+}
+@media (max-width: 700px) {
+  .liquid-hero { grid-template-columns: 1fr; gap: 1rem; }
+  .liquid-art { width: min(75%, 19rem); justify-self: center; }
+}
+
+.workspace-shell {
+  --workspace-light: color-mix(in srgb, var(--primary) 19%, transparent);
+  --workspace-cool: color-mix(in srgb, #7393b6 18%, transparent);
+  background-image: radial-gradient(ellipse at 4% 12%, var(--workspace-light), transparent 48%),
+    radial-gradient(ellipse at 88% 76%, var(--workspace-cool), transparent 55%);
+}
+.workspace-chat { background: transparent; }
+.workspace-shell .workspace-sidebar, .workspace-shell .glass-header,
+.workspace-chat .zero-g-composer, .workspace-chat .workspace-prompt,
+.workspace-sidebar .glass-panel, .workspace-shell .glass-header .rounded-full:first-child {
+  background-color: color-mix(in srgb, var(--surface) 68%, transparent);
+  background-image: linear-gradient(143deg, #ffffff19, #ffffff03 48%, var(--workspace-cool));
+  border-color: color-mix(in srgb, var(--text) 17%, transparent);
+  box-shadow: inset 0 1px 0 #ffffff22, inset 0 -1px 0 #ffffff09, 0 6px 18px #0002;
+  backdrop-filter: blur(18px) saturate(135%);
+}
+.workspace-shell .workspace-sidebar {
+  background-image: linear-gradient(159deg, var(--workspace-light), transparent 38%, var(--workspace-cool));
+  transition-property: width, transform;
+}
+.workspace-sidebar .btn-simha {
+  background: linear-gradient(155deg, color-mix(in srgb,var(--primary) 83%, white),var(--primary));
+  box-shadow: inset 0 1px 1px #fff9, inset 0 -2px 3px #0002;
+}
+.workspace-mark { margin: clamp(1rem,6vh,4rem) auto 1.5rem; }
+.workspace-chat .workspace-prompt { min-height: 42px; }
+.workspace-shell button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-shell button { transition: transform 180ms cubic-bezier(.2,.8,.2,1), background-color 180ms, box-shadow 180ms; }
+  .workspace-shell button:active:not(:disabled) { transform: scale(.975); }
+  @media (hover: hover) {
+    .workspace-chat .workspace-prompt:hover, .workspace-sidebar nav button:hover {
+      background-color: color-mix(in srgb, var(--surface) 78%, var(--primary) 22%);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-shell *, .workspace-shell *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
