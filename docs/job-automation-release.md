@@ -11,7 +11,7 @@ remain separate from read-only verification.
 | 1 | Opening recheck | On-demand exact lookup on supported official ATS boards. An inconclusive check is not a closed role. |
 | 2 | Contact evidence | Published address evidence and mail-domain validation; uncertain sources are not sendable. |
 | 3 | Email vs portal | Separate choices. An official listing without a published address remains portal-only. |
-| 4 | Readiness | Checks Google sender, résumé, draft selection, capacity and worker route availability. Does not certify host uptime. |
+| 4 | Readiness | Checks Google sender, résumé, draft selection, capacity and recent successful worker activity. Does not certify host uptime. |
 | 5 | Exact approval | Existing recipient and text review plus owner-only download of the exact, unexpired résumé. |
 | 6 | Durable send queue | Recover untouched approved items within the approval window; no replay of uncertain Gmail calls. Always-on hosting is separate. |
 | 7 | Duplicate guard | Existing per-owner recipient and role protections retained; discovery canonicalization reduces duplicate listings. |
@@ -26,7 +26,7 @@ remain separate from read-only verification.
 | 16 | Risk signals | Explicit limited warnings tied to listing evidence, not a fraud determination. |
 | 17 | Résumé versions | Owner-encrypted variants and tailored guidance. Explicitly activate a saved variant without downloading it. Each batch still uses one approved file. |
 | 18 | ATS review | Inspect real extracted text and warnings for active files and supported variants. No claim about a specific employer ATS. |
-| 19 | Grounded drafts | Role guide produces draft suggestions from stated facts; exact approval still controls what goes out. Separate from existing generated drafts. |
+| 19 | Grounded drafts | New verified discovery drafts use fixed wording and résumé-backed skill evidence without a provider call. Manual AI drafting and previously saved drafts are unchanged. |
 | 20 | Portal assistant | Prepare and copy an editable answer. No external form autofill, attestation, CAPTCHA or submission. |
 | 21 | Approval inbox | Tracker links to the campaign's exact approval flow, not a separate send bypass. |
 | 22 | Application tracker | Owner-only combined queue, portal and manual job records with manual pipeline updates. |

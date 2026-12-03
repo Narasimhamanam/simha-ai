@@ -1119,7 +1119,7 @@ export default function AgentMode({ navigate, onReauth }) {
         ["Résumé", !resumeMeta?.attachmentVersion ? "Upload the original attachment" : needsPacedPdf ? "Replace with a PDF for auto-send" : "Attachment available"],
         ["Recipients", reviewedDrafts.length ? `${reviewedDrafts.length} selected for review` : "Select eligible drafts with verified application addresses"],
         ["Daily allowance", `${Math.max(0, dailyCap.limit - dailyCap.used)} remaining`],
-        ["Queue", deliveryAvailable === true ? "Ready" : deliveryAvailable === false ? "Paused or unavailable. Check delivery again." : "Not confirmed"],
+        ["Queue", deliveryAvailable === true ? "Ready now" : deliveryAvailable === false ? "Paused or unavailable. Check delivery again." : "Not confirmed"],
       ]}
       onSelectDrafts={sendableDrafts.length > 0 && !reviewedDrafts.length && !batchReview
         ? () => focusWorkflow(selectDraftsRef) : undefined}
@@ -1262,10 +1262,17 @@ export default function AgentMode({ navigate, onReauth }) {
                   </GoogleConnectionPanel>
                 </section>
 
-                <AgentJobPreferences onUseSearch={useSavedSearch} />
+                <nav aria-label="Job workspace sections" className="flex flex-wrap gap-3 text-sm">
+                  <a className="underline" href="#job-preferences">Job searches</a>
+                  <a className="underline" href="#job-campaigns">Campaigns</a>
+                  <a className="underline" href="#job-application-tracker">Application tracker</a>
+                  <a className="underline" href="#job-resume-tools">Résumé tools</a>
+                  <a className="underline" href="#job-interviews">Interview calendar</a>
+                </nav>
+                <div id="job-preferences" className="scroll-mt-4"><AgentJobPreferences onUseSearch={useSavedSearch} /></div>
 
                 {/* 2. Campaign Creation */}
-                <section className="rounded-2xl border border-[var(--border)] p-4 space-y-4">
+                <section id="job-campaigns" className="scroll-mt-4 rounded-2xl border border-[var(--border)] p-4 space-y-4">
                   <h2 className="text-xl font-semibold">Outreach campaigns</h2>
                   <form key={editingCampaign?._id || `new-campaign-${newCampaignPreset?.formKey || 0}`} ref={campaignFormRef} tabIndex={-1} className="grid gap-3" onSubmit={campaignSubmit}
                     aria-label={editingCampaign ? "Edit campaign" : "Create campaign"}>
@@ -1720,6 +1727,13 @@ export default function AgentMode({ navigate, onReauth }) {
                               Recipient status:{" "}
                               <strong>{draft.recipientVerified ? "Verified" : "Unverified (cannot send)"}</strong>
                             </span>
+                            {draft.draftSource === "verified_listing_template" && (
+                              <p className="text-xs text-[var(--muted)]">
+                                Initial draft based on the verified listing and the active résumé.
+                                {draft.draftEvidenceSkills?.length ? ` Skills cited: ${draft.draftEvidenceSkills.join(", ")}.`
+                                  : " No skill claims were added without evidence."}
+                              </p>
+                            )}
                             {!draft.recipientVerified && (draft.status === "Drafted" || draft.status === "Approved") && (
                               <button
                                 type="button"
@@ -1884,7 +1898,7 @@ export default function AgentMode({ navigate, onReauth }) {
                 )}
 
                 {/* 4. Calendar Event Creation with Mandatory Review */}
-                <section className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
+                <section id="job-interviews" className="scroll-mt-4 rounded-2xl border border-[var(--border)] p-4 space-y-3">
                   <h2 className="text-xl font-semibold">Schedule interview / follow-up (Google Calendar)</h2>
                   <AgentInterviewInvite disabled={busy || Boolean(calendarReview)}
                     onPrefill={(timing) => setCalendarForm((prev) => ({ ...prev, title: prev.title || "Interview", ...timing }))} />
@@ -1982,11 +1996,15 @@ export default function AgentMode({ navigate, onReauth }) {
                   )}
                 </section>
 
-                <AgentResumeTools campaignId={selected} openings={discovery?.companies ?? []}
-                  activeResumeKey={resumeMeta?.attachmentVersion || resumeMeta?.id || ""}
-                  activeResumeVersion={resumeMeta?.attachmentVersion ?? null} workspaceBusy={busy}
-                  onActiveResumeChanged={applyActivatedResume} />
-                <AgentApplicationTracker campaigns={campaigns} onReviewCampaign={selectCampaign} />
+                <div id="job-resume-tools" className="scroll-mt-4">
+                  <AgentResumeTools campaignId={selected} openings={discovery?.companies ?? []}
+                    activeResumeKey={resumeMeta?.attachmentVersion || resumeMeta?.id || ""}
+                    activeResumeVersion={resumeMeta?.attachmentVersion ?? null} workspaceBusy={busy}
+                    onActiveResumeChanged={applyActivatedResume} />
+                </div>
+                <div id="job-application-tracker" className="scroll-mt-4">
+                  <AgentApplicationTracker campaigns={campaigns} onReviewCampaign={selectCampaign} />
+                </div>
 
                 {/* 5. Templates & Recipient Suppression */}
                 <section className="grid gap-4 md:grid-cols-2">

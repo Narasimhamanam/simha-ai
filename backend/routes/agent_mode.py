@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pymongo import ReturnDocument
 
@@ -155,7 +155,8 @@ def google_connection_capabilities():
 
 # ── Home / Consent ─────────────────────────────────────────────────
 @router.get("/home")
-async def home(user=Depends(agent_user)):
+async def home(response: Response, user=Depends(agent_user)):
+    response.headers["Cache-Control"] = "private, no-store"
     db = _get_db()
     consent = await db.agent_consent.find_one({"_id": user["uid"]})
     from services.gmail_oauth import get_connection_status as gmail_status_fn
@@ -857,6 +858,7 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     from hashlib import sha256
     from pymongo.errors import DuplicateKeyError
     from services.company_discovery import search_companies
+    from services.resume_tools import build_role_guide
     from services.job_research import enrich_matches
     from services.resume import get_resume_meta, get_resume_text
     from services.send_queue import is_suppressed
@@ -904,18 +906,20 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     ranked, _ = enrich_matches([listing], profile)
     evidence = ranked[0]
     matched_skills = evidence.get("matched_skills", evidence.get("skillsMatches", []))
-    generated = await _generate_draft_ai(
-        campaign, GenerateDraftInput(company=listing["name"], companyUrl=listing["url"],
-                                     recipientName=contact.get("name") or "", listingTitle=listing["title"]),
-        user, pinned_version=meta["attachmentVersion"], matched_skills=matched_skills,
-    )
+    # User-supplied notes and employer text never become generation instructions.
+    # The fixed wording cites only supported skill labels, never résumé lines,
+    # prior job titles, dates, metrics, or invented qualifications.
+    guide = build_role_guide(evidence, profile)
+    generated = guide["draft"]
+    grounded_skills = [item["skill"] for item in guide["evidence"] if item["lines"]][:3]
     current = await get_resume_meta(uid)
     if not current or current.get("attachmentVersion") != meta["attachmentVersion"]:
         raise HTTPException(409, "The résumé changed during drafting. Try again.")
     await require_active_campaign(db, uid, campaign, campaign_revision(camp))
     subject = " ".join(str(generated.get("subject") or "").split())[:200]
-    if contact.get("includeRoleInSubject") and listing["title"].casefold() not in subject.casefold():
-        subject = f"Application: {listing['title']}"[:200]
+    official_title = " ".join(listing["title"].split())
+    if contact.get("includeRoleInSubject") and official_title.casefold() not in subject.casefold():
+        subject = f"Application: {official_title}"[:200]
     body = str(generated.get("body") or "").strip()
     if not subject or not body or len(body) > 11800:
         raise HTTPException(502, "The draft couldn’t be prepared. Try again.")
@@ -927,6 +931,7 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
         "company": listing["name"], "listingTitle": listing["title"],
         "companyDomain": listing.get("company_domain") or contact["email"].rsplit("@", 1)[-1].casefold(),
         "matchScore": evidence.get("match_score"), "matchedSkills": matched_skills,
+        "draftSource": "verified_listing_template", "draftEvidenceSkills": grounded_skills,
         "outreachChannel": "direct_email",
         "recipient": contact["email"], "source": contact["source"], "listingUrl": listing["url"],
         "subject": subject, "body": body,

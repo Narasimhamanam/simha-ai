@@ -25,6 +25,8 @@ def api(monkeypatch):
     monkeypatch.setenv("RAZORPAY_LIVE_MODE", "false")
     monkeypatch.setenv("SECRET_KEY", "test-only-agent-attachment-key")
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: identity)
+    # HTTP fixtures deliberately do not start lifespan or a real worker.
+    monkeypatch.setattr("routes.agent_batches.inprocess_worker_ready", lambda: True)
     for module in (
         "routes.agent_mode", "routes.razorpay_billing", "services.resume",
         "services.gmail_oauth", "services.calendar_integration", "services.send_queue",
