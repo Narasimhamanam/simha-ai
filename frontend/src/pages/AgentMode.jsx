@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import API from "../services/api";
 import CityMultiSelect from "../components/CityMultiSelect";
 import AgentActionText from "../components/AgentActionText";
+import { GoogleConnectionPanel } from "../components/ConnectionStatus";
+import { googleCallbackProvider, normalizeGoogleStatus } from "../services/googleConnectionState";
 import OpeningEvidence from "../components/OpeningEvidence";
-import { MAX_EMAIL_BATCH, prepareBatch, splitDiscoveryResults, toggleBatchSelection } from "../services/agentBatch";
+import { MAX_EMAIL_BATCH, isDraftEligibleForBatch, prepareBatch, splitDiscoveryResults, toggleBatchSelection } from "../services/agentBatch";
 
 import AgentBatchStatus from "../components/AgentBatchStatus";
 import {
@@ -54,7 +56,10 @@ export default function AgentMode({ navigate, onReauth }) {
   const [gmailConnected, setGmailConnected] = useState(false);
   const [gmailEmail, setGmailEmail] = useState("");
   const [calendarConnected, setCalendarConnected] = useState(false);
+  const [googleLegacy, setGoogleLegacy] = useState(false);
   const [capabilities, setCapabilities] = useState({});
+  const [providerLeadsAvailable, setProviderLeadsAvailable] = useState(false);
+  const [includeProviderLeads, setIncludeProviderLeads] = useState(false);
   const gmailReady = capabilities.gmail !== false;
   const calendarReady = capabilities.calendar !== false;
   const scheduleReady = capabilities.scheduledEmail === true;
@@ -118,6 +123,14 @@ export default function AgentMode({ navigate, onReauth }) {
   const oauthRequest = useRef(null);
   const oauthHandled = useRef(false);
 
+  const applyGoogleStatus = useCallback((response) => {
+    const status = normalizeGoogleStatus(response);
+    setGmailConnected(status.gmailConnected);
+    setGmailEmail(status.email);
+    setCalendarConnected(status.calendarConnected);
+    setGoogleLegacy(status.legacy);
+  }, []);
+
   const loadWorkspace = useCallback(async (signal) => {
     const { data } = await API.get("/api/agent/home", { signal });
     if (signal.aborted) return;
@@ -127,13 +140,16 @@ export default function AgentMode({ navigate, onReauth }) {
     setGmailConnected(Boolean(data.gmailConnected));
     setGmailEmail(data.gmailEmail || "");
     setCalendarConnected(Boolean(data.calendarConnected));
+    setGoogleLegacy(Boolean(data.gmailConnected || data.calendarConnected));
     setCapabilities(data.capabilities || {});
+    setProviderLeadsAvailable(data.contactProviderLeadsEnabled === true);
     setDailyCap({ used: data.dailyUsed || 0, limit: data.dailyLimit || 25 });
     const results = await Promise.allSettled([
       API.get("/api/agent/campaigns", { signal }),
       API.get("/api/agent/queue", { signal }),
       API.get("/api/agent/suppressions", { signal }),
       API.get("/api/agent/templates", { signal }),
+      API.get("/api/agent/google/status", { signal, skipRetry: true }),
     ]);
     if (signal.aborted) return;
     if (results[0].status === "fulfilled") {
@@ -158,21 +174,22 @@ export default function AgentMode({ navigate, onReauth }) {
     }
     if (results[2].status === "fulfilled") setSuppressions(results[2].value.data || []);
     if (results[3].status === "fulfilled") setTemplates(results[3].value.data || []);
+    if (results[4].status === "fulfilled") applyGoogleStatus(results[4].value.data);
     if (results.slice(0, 2).some((result) => result.status === "rejected")) {
       setError("Could not load campaigns or the sending queue.");
     }
-  }, []);
+  }, [applyGoogleStatus]);
 
   useEffect(() => {
     const controller = new AbortController();
     const params = oauthParams;
     const code = params.get("code");
     const state = params.get("state");
-    const oauthKind = params.get("oauth");
+    const oauthKind = googleCallbackProvider(params.get("oauth"), state);
     const oauthError = params.get("error");
 
     // Synchronously strip OAuth params & keep URL on /agent so refreshes stay inside Agent Mode
-    if (!oauthHandled.current && (oauthKind === "gmail" || oauthKind === "calendar")) {
+    if (!oauthHandled.current && oauthKind) {
       const cleanUrl = new URL(window.location.href);
       for (const key of OAUTH_QUERY_KEYS) cleanUrl.searchParams.delete(key);
       cleanUrl.pathname = "/agent";
@@ -180,10 +197,10 @@ export default function AgentMode({ navigate, onReauth }) {
     }
 
     (async () => {
-      if (!oauthHandled.current && (oauthKind === "gmail" || oauthKind === "calendar")) {
+      if (!oauthHandled.current && oauthKind) {
         await Promise.resolve();
         if (controller.signal.aborted) return;
-        const service = oauthKind === "gmail" ? "Gmail" : "Google Calendar";
+        const service = oauthKind === "google" ? "Google" : oauthKind === "gmail" ? "Gmail" : "Google Calendar";
         if (oauthError === "access_denied") {
           if (!controller.signal.aborted) {
             setStatusMsg(`${service} authorization cancelled. You can continue using Agent Mode or connect anytime.`);
@@ -200,7 +217,8 @@ export default function AgentMode({ navigate, onReauth }) {
             );
             const { data } = await oauthRequest.current;
             if (!controller.signal.aborted) {
-              if (oauthKind === "gmail" && data?.email) setGmailEmail(data.email);
+              if (oauthKind === "google") applyGoogleStatus(data);
+              else if (oauthKind === "gmail" && data?.email) setGmailEmail(data.email);
               setStatusMsg(`${service} connected${data?.email ? ` (${data.email})` : ""}.`);
             }
           } catch (cbErr) {
@@ -228,7 +246,7 @@ export default function AgentMode({ navigate, onReauth }) {
     })();
 
     return () => controller.abort();
-  }, [loadWorkspace, attempt, oauthParams]);
+  }, [loadWorkspace, attempt, oauthParams, applyGoogleStatus]);
 
   async function run(operation, successText = "", action = "") {
     if (operationLock.current) return;
@@ -328,7 +346,7 @@ export default function AgentMode({ navigate, onReauth }) {
       setCampaignLocationError("Pick at least one city for this campaign.");
       return;
     }
-    const payload = { ...Object.fromEntries(form), locations };
+    const payload = { ...Object.fromEntries(form), locations, min_match_score: Number(form.get("min_match_score")) };
     const editing = editingCampaign;
     run(async () => {
       let data;
@@ -453,13 +471,14 @@ export default function AgentMode({ navigate, onReauth }) {
       setDrafts((items) => [...items.filter((item) => !prepared.some((draft) => item._id === draft._id)), ...prepared]);
       const recipients = new Set();
       setSelectedDrafts(ready.flatMap((draft) => {
+        if (!isDraftEligibleForBatch(draft, activeCampaign)) return [];
         const recipient = draft.recipient?.toLowerCase();
         if (!recipient || recipients.has(recipient)) return [];
         recipients.add(recipient);
         return [draft._id];
       }));
       setSelectedListings(listings.filter((_, index) => responses[index].status === "rejected").map(listingKey));
-      setStatusMsg(`${ready.length} draft(s) ready to review. No email sent.${ready.length > recipients.size ? " Choose just one draft per recipient for this batch." : ""}`);
+      setStatusMsg(`${ready.length} draft(s) prepared. No email sent.`);
       const errors = responses.flatMap((result, index) => {
         if (result.status === "fulfilled") return [];
         const detail = result.reason?.response?.data?.detail;
@@ -554,7 +573,7 @@ export default function AgentMode({ navigate, onReauth }) {
 
   function handleBatchPreview() {
     if (busy || batchReview || batchInProgress || batchRefreshError || loadedBatchCampaign !== selected || !gmailUsable || !gmailEmail
-      || !resumeMeta?.attachmentVersion || !reviewedDrafts.length) return;
+      || !resumeMeta?.attachmentVersion || needsPacedPdf || !reviewedDrafts.length) return;
     run(async () => {
       const { data } = await API.post(`/api/agent/campaigns/${selected}/batches/preview`, {
         drafts: reviewedDrafts.map((draft) => ({ id: draft._id, revision: draft.revision })),
@@ -669,7 +688,11 @@ export default function AgentMode({ navigate, onReauth }) {
     const active = campaigns.find((c) => c._id === selected);
     if (!active) return;
     run(async () => {
-      const { data } = await API.post(`/api/agent/campaigns/${active._id}/discover`, {}, { skipRetry: true });
+      const withProvider = providerLeadsAvailable && includeProviderLeads;
+      setIncludeProviderLeads(false);
+      const { data } = await API.post(`/api/agent/campaigns/${active._id}/discover`, {}, {
+        skipRetry: true, params: withProvider ? { include_provider_leads: true } : undefined,
+      });
       setDiscovery(data);
       setSelectedListings([]);
     }, "", "Discovering companies…");
@@ -766,27 +789,19 @@ export default function AgentMode({ navigate, onReauth }) {
     });
   }
 
-  function handleConnectOAuth(kind) {
+  function handleConnectOAuth() {
     run(async () => {
-      const { data } = await API.post(`/api/agent/${kind}/connect`, undefined, { skipRetry: true });
+      const { data } = await API.post("/api/agent/google/connect", undefined, { skipRetry: true });
       if (data.authUrl) window.location.assign(data.authUrl);
-      if (data.connected && kind === "gmail") {
-        setGmailConnected(true);
-        setGmailEmail(data.email || "");
-      } else if (data.connected) setCalendarConnected(true);
-    }, "", kind === "gmail" ? "Connecting Gmail…" : "Connecting Calendar…");
+      else applyGoogleStatus(data);
+    }, "", "Connecting Google…");
   }
 
-  function handleDisconnectOAuth(kind) {
+  function handleDisconnectOAuth() {
     run(async () => {
-      await API.post(`/api/agent/${kind}/disconnect`);
-      if (kind === "gmail") {
-        setGmailConnected(false);
-        setGmailEmail("");
-      } else {
-        setCalendarConnected(false);
-      }
-    }, `${kind === "gmail" ? "Gmail" : "Google Calendar"} disconnected.`, kind === "gmail" ? "Disconnecting Gmail…" : "Disconnecting Calendar…");
+      const { data } = await API.post("/api/agent/google/disconnect", undefined, { skipRetry: true });
+      applyGoogleStatus(data);
+    }, "Google disconnected from Agent Mode.", "Disconnecting Google…");
   }
 
   function handleAddSuppression(event) {
@@ -922,7 +937,9 @@ export default function AgentMode({ navigate, onReauth }) {
   const { email: emailListings, website: websiteListings } = splitDiscoveryResults(discovery?.companies);
   const sendableDrafts = drafts.filter((draft) => draft.publishedApplication &&
     draft.resumeVersion === resumeMeta?.attachmentVersion && ["Drafted", "Approved"].includes(draft.status));
-  const reviewedDrafts = sendableDrafts.filter((draft) => selectedDrafts.includes(draft._id));
+  const pacedCampaign = activeCampaign?.outreach_mode === "auto_send";
+  const needsPacedPdf = pacedCampaign && resumeMeta?.format?.toLowerCase() !== "pdf";
+  const reviewedDrafts = sendableDrafts.filter((draft) => selectedDrafts.includes(draft._id) && isDraftEligibleForBatch(draft, activeCampaign));
   const selectedRecipients = new Set(reviewedDrafts.map((draft) => draft.recipient?.toLowerCase()));
   const capacityChanged = Boolean(batchReview && Math.max(0, dailyCap.limit - dailyCap.used) < persistedBatch.items.length);
 
@@ -942,9 +959,8 @@ export default function AgentMode({ navigate, onReauth }) {
         {access === "loading" && (
           <p role="status">
             <AgentActionText active>
-              {attempt === 0 && oauthParams.get("oauth") === "gmail" ? "Finishing Gmail connection…"
-                : attempt === 0 && oauthParams.get("oauth") === "calendar" ? "Finishing Calendar connection…"
-                  : "Checking Pro access…"}
+              {attempt === 0 && googleCallbackProvider(oauthParams.get("oauth"), oauthParams.get("state"))
+                ? "Finishing Google connection…" : "Checking Pro access…"}
             </AgentActionText>
           </p>
         )}
@@ -1046,51 +1062,19 @@ export default function AgentMode({ navigate, onReauth }) {
                     </div>
                   </div>
 
-                  <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
-                    <h2 className="text-lg font-semibold">Google Connections</h2>
-                    {(!gmailReady || !calendarReady) && (
-                      <p className="text-xs text-[var(--muted)]">
-                        Some Google connections aren’t available yet. You can still draft emails and events.
-                      </p>
-                    )}
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                      <span>
-                        Gmail (send only): {!gmailReady ? "Unavailable" : gmailConnected ? (gmailEmail ? `Connected (${gmailEmail})` : "Connected") : "Not connected"}
-                      </span>
-                      {gmailConnected ? (
-                        <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("gmail")} aria-busy={pendingAction === "Disconnecting Gmail…"}>
-                          <AgentActionText active={pendingAction === "Disconnecting Gmail…"}>
-                            {pendingAction === "Disconnecting Gmail…" ? pendingAction : "Disconnect Gmail"}
-                          </AgentActionText>
-                        </button>
-                      ) : (
-                        <button className="btn-primary" disabled={busy || !gmailReady} onClick={() => handleConnectOAuth("gmail")} aria-busy={pendingAction === "Connecting Gmail…"}>
-                          <AgentActionText active={pendingAction === "Connecting Gmail…"}>
-                            {pendingAction === "Connecting Gmail…" ? pendingAction : "Connect Gmail"}
-                          </AgentActionText>
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                      <span>Calendar (events): {!calendarReady ? "Unavailable" : calendarConnected ? "Connected" : "Not connected"}</span>
-                      {calendarConnected ? (
-                        <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("calendar")} aria-busy={pendingAction === "Disconnecting Calendar…"}>
-                          <AgentActionText active={pendingAction === "Disconnecting Calendar…"}>
-                            {pendingAction === "Disconnecting Calendar…" ? pendingAction : "Disconnect Calendar"}
-                          </AgentActionText>
-                        </button>
-                      ) : (
-                        <button className="btn-primary" disabled={busy || !calendarReady} onClick={() => handleConnectOAuth("calendar")} aria-busy={pendingAction === "Connecting Calendar…"}>
-                          <AgentActionText active={pendingAction === "Connecting Calendar…"}>
-                            {pendingAction === "Connecting Calendar…" ? pendingAction : "Connect Calendar"}
-                          </AgentActionText>
-                        </button>
-                      )}
-                    </div>
+                  <GoogleConnectionPanel
+                    key={String(gmailConnected || calendarConnected)}
+                    status={{ connected: gmailConnected || calendarConnected, gmailConnected, calendarConnected, email: gmailEmail, legacy: googleLegacy }}
+                    available={gmailReady || calendarReady}
+                    disabled={busy}
+                    progress={pendingAction}
+                    onConnect={handleConnectOAuth}
+                    onDisconnect={handleDisconnectOAuth}
+                  >
                     <p className="text-xs text-[var(--muted)]">
                       Shared daily IST send quota: {dailyCap.used} / {dailyCap.limit} sent today
                     </p>
-                  </div>
+                  </GoogleConnectionPanel>
                 </section>
 
                 {/* 2. Campaign Creation */}
@@ -1127,6 +1111,26 @@ export default function AgentMode({ navigate, onReauth }) {
                         <option>Unpaid OK</option>
                       </select>
                     </label>
+                    <label>
+                      Outreach mode{" "}
+                      <select name="outreach_mode" defaultValue={editingCampaign?.outreach_mode || "draft_only"}
+                        className="ml-2 rounded border border-[var(--border)] bg-transparent p-1" aria-describedby="outreach-mode-help">
+                        <option value="draft_only">Draft only</option>
+                        <option value="auto_send">Auto-send after approval</option>
+                      </select>
+                    </label>
+                    <p id="outreach-mode-help" className="text-xs text-[var(--muted)]">
+                      Discovery never sends email. In auto-send mode, only emails you approve in an exact batch are queued, roughly 2–5 minutes apart, within hourly and daily limits.
+                    </p>
+                    <label>
+                      Minimum résumé match score (0–100){" "}
+                      <input name="min_match_score" type="number" required min={0} max={100} step={1}
+                        defaultValue={editingCampaign?.min_match_score ?? 50} className="w-20 rounded border border-[var(--border)] bg-transparent p-1"
+                        aria-describedby="match-score-help" />
+                    </label>
+                    <p id="match-score-help" className="text-xs text-[var(--muted)]">
+                      This minimum applies to auto-send batches. Listings without enough published skills can still be reviewed, but aren’t eligible for auto-send.
+                    </p>
                     <label>
                       Notes{" "}
                       <textarea name="instructions" defaultValue={editingCampaign?.instructions || ""} maxLength={1000} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
@@ -1191,6 +1195,14 @@ export default function AgentMode({ navigate, onReauth }) {
                     <p className="text-xs text-[var(--muted)]">
                       Search employer job boards and official careers pages for this role and cities. Coverage is not exhaustive.
                     </p>
+                    {providerLeadsAvailable && (
+                      <label className="flex items-start gap-2 text-xs text-[var(--muted)]">
+                        <input type="checkbox" disabled={busy} checked={includeProviderLeads}
+                          onChange={(event) => setIncludeProviderLeads(event.target.checked)} />
+                        Include third-party research leads for this search. Uses configured provider quota;
+                        these leads cannot be sent applications through Simha unless independently published by the employer.
+                      </label>
+                    )}
                     {discovery?.saved && (
                       <p className="text-xs text-[var(--muted)]">Showing your last search. Run Discover companies again to refresh these listings.</p>
                     )}
@@ -1255,17 +1267,23 @@ export default function AgentMode({ navigate, onReauth }) {
                         {sendableDrafts.map((draft) => (
                           <label key={draft._id} className="flex gap-2 items-center text-sm">
                             <input type="checkbox" checked={selectedDrafts.includes(draft._id)}
-                              disabled={busy || !!batchReview || (!selectedDrafts.includes(draft._id) && (selectedDrafts.length >= MAX_EMAIL_BATCH || selectedRecipients.has(draft.recipient?.toLowerCase())))}
+                              disabled={busy || !!batchReview || !isDraftEligibleForBatch(draft, activeCampaign)
+                                || (!selectedDrafts.includes(draft._id) && (selectedDrafts.length >= MAX_EMAIL_BATCH || selectedRecipients.has(draft.recipient?.toLowerCase())))}
                               onChange={() => toggleSelection(setSelectedDrafts, draft._id)} />
-                            {draft.company} · {draft.recipient}
+                            <span>
+                              {draft.company} · {draft.recipient}
+                              {pacedCampaign && (Number.isInteger(draft.matchScore) ? ` · Match ${draft.matchScore}/100` : " · Not enough published skills")}
+                              {!isDraftEligibleForBatch(draft, activeCampaign) && " · Not eligible for auto-send"}
+                            </span>
                           </label>
                         ))}
                         <button type="button" className="btn-primary"
-                          disabled={busy || batchReview || batchInProgress || Boolean(batchRefreshError) || loadedBatchCampaign !== selected || !reviewedDrafts.length || !gmailUsable || !gmailEmail}
+                          disabled={busy || batchReview || batchInProgress || Boolean(batchRefreshError) || loadedBatchCampaign !== selected || !reviewedDrafts.length || !gmailUsable || !gmailEmail || needsPacedPdf}
                           onClick={handleBatchPreview}>
                           Preview batch ({reviewedDrafts.length})
                         </button>
-                        {!gmailUsable && <p className="text-xs">Connect Gmail to preview and approve sending. You can still prepare drafts.</p>}
+                        {!gmailUsable && <p className="text-xs">Connect Google with Gmail access to preview and approve sending. You can still prepare drafts.</p>}
+                        {needsPacedPdf && <p className="text-xs">Upload a PDF résumé to preview an auto-send batch.</p>}
                       </section>
                     )}
 

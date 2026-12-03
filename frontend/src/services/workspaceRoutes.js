@@ -22,6 +22,6 @@ export function resolvePageFromLocation({ pathname, search }) {
       || params.has("order_id") || params.has("link_id")) {
     return "payment_status";
   }
-  if (["gmail", "calendar"].includes(params.get("oauth"))) return "agent";
+  if (["google", "gmail", "calendar"].includes(params.get("oauth"))) return "agent";
   return PATH_TO_PAGE.get(path) ?? "chat";
 }

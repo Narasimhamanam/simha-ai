@@ -12,7 +12,11 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from services.job_research import find_skills, published_compensation
+from services.contact_enrichment import (
+    approved_evidence_urls, domain_mx_status, employer_contact_pages, employer_domain,
+    enrich_official_postings, matching_contact, provider_leads, valid_application_email,
+)
+from services.job_research import find_skills, opening_fields, published_compensation
 from services.official_career_sources import EXTRA_CAREER_PAGES, fetch_official_careers
 
 log = logging.getLogger("uvicorn.error")
@@ -391,7 +395,7 @@ def _matches_campaign(row: dict, role: str, locations: list[str], goal: str) -> 
 
 async def search_companies(
     role: str, locations: list[str], goal: str = "Internship",
-    limit: int = 60, *, include_trackers: bool = False,
+    limit: int = 60, *, include_trackers: bool = False, include_provider_leads: bool = False,
 ) -> dict:
     if include_trackers:
         (postings, boards_checked), (tracker_leads, trackers_checked) = await asyncio.gather(
@@ -400,6 +404,7 @@ async def search_companies(
     else:
         postings, boards_checked = await _public_postings()
         tracker_leads, trackers_checked = [], 0
+    postings = await enrich_official_postings([job for job in postings if _matches_campaign(job, role, locations, goal)])
     max_results = max(1, min(limit, 60))
     companies, seen = [], set()
     # Prefer a current email result for the same listing, not other roles at the employer.
@@ -429,15 +434,30 @@ async def search_companies(
                     if tier == 2:
                         row.update(trackerUrl=job["trackerUrl"], availability="check_on_company_site")
                     else:
-                        skills = find_skills(" ".join((job["title"], job.get("skillsText") or "")))
+                        skills = find_skills(job.get("skillsText") or "")
                         if skills:
                             row["listingSkills"] = skills
                         if job.get("compensation") and _safe_url(job.get("compensationSource")):
                             row.update(compensation=job["compensation"], compensationSource=job["compensationSource"])
+                    row.update(opening_fields(row, domain=employer_domain(job["name"]) or job.get("domain"),
+                                              location_detail=job["location"]))
+                    if job.get("mailDomainStatus"):
+                        row["mail_domain_status"] = job["mailDomainStatus"]
+                    # Keep publication evidence separate when mail validation could
+                    # not complete. This is never a send-capable contact field.
+                    if tier != 2 and job.get("publishedContact") and not row["contacts"]:
+                        row["published_email_source"] = job["publishedContact"]["source"]
                     companies.append(row)
                     break
                 if len(companies) >= max_results:
                     break
+    if include_provider_leads:
+        candidates = tuple(dict.fromkeys(row["name"] for row in companies
+                           if not row["contacts"] and not row.get("trackerUrl") and employer_domain(row["name"])))[:2]
+        leads_by_company = dict(zip(candidates, await asyncio.gather(*(provider_leads(name) for name in candidates))))
+        for row in companies:
+            if not row["contacts"] and not row.get("trackerUrl") and leads_by_company.get(row["name"]):
+                row["provider_leads"] = leads_by_company[row["name"]]
     if not boards_checked and not trackers_checked:
         message = "Employer job boards are temporarily unavailable. Try again shortly or add a public source manually."
     elif not companies:
@@ -501,6 +521,11 @@ async def check_current_application_address(role: str, locations: list[str], goa
             outcomes = await asyncio.wait_for(
                 asyncio.gather(*(_board_postings(client, board) for board in boards)), timeout=9,
             )
+            # The stored evidence URL is matched against a fixed allowlist before use.
+            # These pages can complement, never replace, the fresh official listing.
+            draft_source = draft.get("source")
+            evidence = (await employer_contact_pages(client, company, source=draft_source)
+                        if draft_source in approved_evidence_urls(company) else {})
     except (TimeoutError, httpx.HTTPError, ImportError, OSError, ValueError, LookupError) as exc:
         log.info("Employer application address could not be refreshed (%s)", type(exc).__name__)
         return False
@@ -513,6 +538,13 @@ async def check_current_application_address(role: str, locations: list[str], goa
                 continue
             # Keep non-matching rows in the ambiguity check for legacy draft URLs,
             # but never let them provide the address that authorizes delivery.
-            contact = row.get("contact") if _matches_campaign(row, role, locations, goal) else None
+            contact = None
+            if _matches_campaign(row, role, locations, goal):
+                contact = row.get("contact") or matching_contact(evidence, row["title"])
+                if contact and draft.get("source") and contact.get("source") != draft["source"]:
+                    contact = None
             matches.append({**row, "contacts": [contact] if contact else []})
-    return has_current_application_address(matches, draft)
+    domain = employer_domain(company)
+    return (has_current_application_address(matches, draft)
+            and valid_application_email(draft["recipient"], domain)
+            and await domain_mx_status(domain, fresh=True) == "mx_present")

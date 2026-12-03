@@ -20,11 +20,12 @@ from services.campaign_state import (
 router = APIRouter(prefix="/api/agent", tags=["Agent Mode"])
 PREVIEW_MINUTES = 15
 DISPATCH_MINUTES = 10
+PACED_DISPATCH_MINUTES = 90
 # Keep opaque worker state and private bodies out of batch-history responses.
 _PUBLIC_FIELDS = (
     "campaignId", "status", "previewHash", "expiresAt", "items", "results", "senderEmail",
     "resumeFileName", "resumeVersion", "selectedCount", "deferredCount", "capacity",
-    "createdAt", "approvedAt", "finishedAt",
+    "createdAt", "approvedAt", "finishedAt", "outreachMode", "nextSendAt", "minMatchScore",
 )
 
 
@@ -39,7 +40,7 @@ class ApproveBatch(BaseModel):
 
 def _present(batch: dict, *, history: bool = False) -> dict:
     response = {"id": batch["_id"], **{k: batch[k] for k in _PUBLIC_FIELDS if k in batch}}
-    for key in ("expiresAt", "createdAt", "approvedAt", "finishedAt"):
+    for key in ("expiresAt", "createdAt", "approvedAt", "finishedAt", "nextSendAt"):
         if isinstance(response.get(key), datetime):
             response[key] = _aware(response[key])
     if response["status"] == "recovering":
@@ -62,8 +63,9 @@ def _hash(batch: dict) -> str:
             "items", "selectedCount", "deferredCount",
         )
     }
-    if "campaignRevision" in batch:
-        value["campaignRevision"] = batch["campaignRevision"]
+    for key in ("campaignRevision", "outreachMode", "minMatchScore"):
+        if key in batch:
+            value[key] = batch[key]
     value["expiresAt"] = _aware(batch["expiresAt"]).isoformat()
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
@@ -96,6 +98,7 @@ def _snapshot(draft: dict) -> dict:
             "revision", "company", "recipient", "subject", "body", "source",
             "listingUrl", "listingTitle", "outreachKey",
         )},
+        **{key: draft[key] for key in ("companyDomain", "matchScore", "matchedSkills", "outreachChannel") if key in draft},
     }
 
 
@@ -114,7 +117,10 @@ async def _draft_for_batch(db, *, uid, campaign, draft_id, version, revision, ca
 @router.post("/campaigns/{campaign}/batches/preview", status_code=201)
 async def preview_batch(campaign: str, data: BatchSendInput, user=Depends(agent_user)):
     db, uid = _get_db(), user["uid"]
-    campaign_version = campaign_revision(await require_active_campaign(db, uid, campaign))
+    active = await require_active_campaign(db, uid, campaign)
+    campaign_version = campaign_revision(active)
+    mode = active.get("outreach_mode", "draft_only")
+    floor = active.get("min_match_score", 50)
     if len({entry.id for entry in data.drafts}) != len(data.drafts):
         raise HTTPException(422, "Select distinct drafts.")
     meta = await _assert_sender_and_resume(uid, data.senderEmail, data.resumeVersion)
@@ -126,6 +132,13 @@ async def preview_batch(campaign: str, data: BatchSendInput, user=Depends(agent_
         )))
     if len({draft["recipient"].lower() for draft in snapshots}) != len(snapshots):
         raise HTTPException(422, "Two selected drafts use the same application email. Select only one.")
+    if mode == "auto_send":
+        if meta.get("format") != "pdf":
+            raise HTTPException(422, "Upload a PDF résumé before approving a paced outreach batch.")
+        if any(item.get("outreachChannel") != "direct_email"
+               or type(item.get("matchScore")) is not int
+               or item["matchScore"] < floor for item in snapshots):
+            raise HTTPException(422, "Paced outreach requires a verified email and published skill match at or above the campaign minimum. Remove ineligible drafts.")
     capacity = await _capacity(uid)
     send_now = snapshots[:capacity["remaining"]]
     # Truncate to MongoDB's datetime precision before computing a hash that must survive a roundtrip.
@@ -134,7 +147,7 @@ async def preview_batch(campaign: str, data: BatchSendInput, user=Depends(agent_
     expiry = now + timedelta(minutes=PREVIEW_MINUTES)
     row = {
         "_id": uuid4().hex, "userId": uid, "campaignId": campaign, "status": "previewed",
-        "campaignRevision": campaign_version,
+        "campaignRevision": campaign_version, "outreachMode": mode, "minMatchScore": floor,
         "senderEmail": data.senderEmail, "resumeVersion": data.resumeVersion, "resumeFileName": meta["fileName"],
         "createdAt": now, "expiresAt": expiry, "purgeAt": expiry + timedelta(hours=1),
         "items": send_now, "selectedCount": len(snapshots), "deferredCount": len(snapshots) - len(send_now),
@@ -187,10 +200,11 @@ async def approve_batch(batch_id: str, data: ApproveBatch, user=Depends(agent_us
     async with campaign_write_guard(db, uid, row["campaignId"], campaign_version) as held:
         await confirm_campaign_write_guard(db, held)
         approval_time = datetime.now(timezone.utc)
+        dispatch_minutes = PACED_DISPATCH_MINUTES if row.get("outreachMode") == "auto_send" else DISPATCH_MINUTES
         updated = await db.agent_outreach_batches.find_one_and_update(
             {**key, "status": "previewed", "previewHash": data.previewHash, "expiresAt": {"$gt": approval_time}},
             {"$set": {"status": "approved", "approvedAt": approval_time,
-                      "executeBefore": approval_time + timedelta(minutes=DISPATCH_MINUTES), "purgeAt": None}},
+                      "executeBefore": approval_time + timedelta(minutes=dispatch_minutes), "purgeAt": None}},
             return_document=ReturnDocument.AFTER,
         )
     if updated:

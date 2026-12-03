@@ -9,13 +9,14 @@ Queue items have visible statuses:
   - review:    Uncertain outcome — requires manual review (prevents duplicates)
 
 Idempotency: each queue item has a unique idempotencyKey per user.
-Shared daily limit: 25 sends per IST day (Asia/Kolkata) enforced atomically in MongoDB
+Shared daily limit: 20 sends per IST day (Asia/Kolkata) enforced atomically in MongoDB
 across outreach immediate sends and scheduled automation jobs.
 Uncertain provider outcomes (timeouts, network errors, 5xx) transition
 to 'review' rather than auto-retrying so retries cannot send duplicates.
 """
 import hashlib
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import uuid4
@@ -27,7 +28,7 @@ from pymongo.errors import DuplicateKeyError
 from database import _get_db
 
 MAX_SENDS_PER_HOUR = int(os.getenv("AGENT_MAX_SENDS_PER_HOUR", "5"))
-DAILY_SEND_LIMIT = int(os.getenv("AGENT_DAILY_SEND_LIMIT", "25"))
+DAILY_SEND_LIMIT = int(os.getenv("AGENT_DAILY_SEND_LIMIT", "20"))
 MAX_RETRIES = 2
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
@@ -136,6 +137,58 @@ async def get_hourly_remaining(uid: str, now: datetime | None = None) -> int:
     return max(0, MAX_SENDS_PER_HOUR - max(recent, len(_in_rolling_hour(current, now))))
 
 
+_PROTECTED_DELIVERY_STATES = ["queued", "scheduled", "sending", "sent", "review"]
+
+
+def discovered_role_key(draft: dict) -> str:
+    # Official job boards can be shared by many unrelated employers. Fall back
+    # to the verified employer mailbox, never the job-board host itself.
+    mailbox_domain = str(draft.get("recipient") or "").rpartition("@")[2]
+    domain = str(draft.get("companyDomain") or mailbox_domain).casefold().strip().rstrip(".")
+    role = " ".join(re.findall(r"[^\W_]+", str(draft.get("listingTitle") or "").casefold()))
+    return f"{domain}:{role}" if domain and role else ""
+
+
+def _is_discovered_delivery(row: dict) -> bool:
+    return bool(row.get("outreachBatchId") or str(row.get("idempotencyKey", "")).startswith(
+        ("discovery:", "outreach-opening:")))
+
+
+async def find_discovered_duplicate(uid: str, recipient_key: str, role_key: str, own_delivery_id: str):
+    """Reject another discovered send for the same mailbox or employer/domain role.
+
+    Called under the owner dispatch lease. An uncertain result remains protected
+    even if an operator classifies it as not found in Sent. Manual composer
+    entries cannot suppress a separate resume application or follow-up.
+    """
+    scope = {"userId": uid, "_id": {"$ne": own_delivery_id}}
+    col = _col()
+    for state in ({"status": {"$in": _PROTECTED_DELIVERY_STATES}},
+                  {"status": "failed", "resolvedAt": {"$ne": None}}):
+        base = {**scope, **state}
+        for field, key in (("discoveredRecipientKey", recipient_key), ("discoveredRoleKey", role_key)):
+            if key and await col.find_one({**base, field: key}, {"_id": 1}):
+                return True
+        # Compatibility with older discovery rows before normalized keys were written.
+        legacy = {**base, "idempotencyKey": {"$regex": r"^(?:discovery:|outreach-opening:)"}}
+        if recipient_key:
+            historic = await col.find({**legacy, "recipient": recipient_key, "discoveredRecipientKey": None},
+                                      {"outreachBatchId": 1, "idempotencyKey": 1}).to_list(None)
+            if any(_is_discovered_delivery(row) for row in historic):
+                return True
+        if role_key:
+            historic = await col.find({**legacy, "discoveredRoleKey": None},
+                                      {"outreachBatchId": 1, "idempotencyKey": 1, "draftId": 1}).to_list(None)
+            for row in historic:
+                if not _is_discovered_delivery(row) or not row.get("draftId"):
+                    continue
+                draft = await _db_or_503().agent_drafts.find_one(
+                    {"_id": row["draftId"], "userId": uid}, {"listingTitle": 1, "companyDomain": 1, "recipient": 1})
+                if draft and discovered_role_key(draft) == role_key:
+                    return True
+    return False
+
+
 async def enqueue(
     uid: str,
     *,
@@ -149,6 +202,7 @@ async def enqueue(
     metadata: dict | None = None,
     scheduled_for: datetime | None = None,
     outreach_batch_id: str | None = None,
+    discovered_role_key: str = "",
 ) -> dict:
     """Add a send or scheduled task to the queue. Rejects duplicates and suppressed recipients."""
     col = _col()
@@ -167,14 +221,19 @@ async def enqueue(
             "id": existing["_id"],
             "status": existing["status"],
             "duplicate": True,
+            "sameBatch": bool(outreach_batch_id and existing.get("outreachBatchId") == outreach_batch_id),
         }
 
+    # A persisted queue identity also belongs to a single owner.
+    item_id = hashlib.sha256(f"{uid}:{key}".encode()).hexdigest() if idempotency_key else uuid4().hex
+    if outreach_batch_id and await find_discovered_duplicate(
+        uid, normalized_recipient, discovered_role_key, item_id,
+    ):
+        raise HTTPException(409, "This hiring address or company role already has a queued or delivered application.")
     if scheduled_for is None and await get_hourly_remaining(uid, now) == 0:
         raise HTTPException(429, f"Send limit reached ({MAX_SENDS_PER_HOUR}/hour). Wait and retry.")
 
     initial_status = "scheduled" if scheduled_for is not None else "queued"
-    # A stable primary key protects concurrent calls even on existing databases.
-    item_id = hashlib.sha256(f"{uid}:{key}".encode()).hexdigest() if idempotency_key else uuid4().hex
     item = {
         "_id": item_id,
         "userId": uid,
@@ -196,7 +255,8 @@ async def enqueue(
         "updatedAt": now,
     }
     if outreach_batch_id:
-        item.update(outreachBatchId=outreach_batch_id, resumeVersion=(metadata or {}).get("resumeVersion"))
+        item.update(outreachBatchId=outreach_batch_id, resumeVersion=(metadata or {}).get("resumeVersion"),
+                    discoveredRecipientKey=normalized_recipient, discoveredRoleKey=discovered_role_key)
     if reopen:
         replaced = await col.find_one_and_update(
             {"_id": item_id, "userId": uid, "status": "failed", "outreachBatchId": existing["outreachBatchId"]},
@@ -216,7 +276,7 @@ async def enqueue(
     return {"id": item["_id"], "status": initial_status, "duplicate": False}
 
 
-async def _deliver_claimed(item: dict, send_fn, batch_guard=None, batch_snapshot=None) -> dict:
+async def _deliver_claimed(item: dict, send_fn, batch_guard=None, batch_snapshot=None, pace_guard=None) -> dict:
     col = _col()
     item_id = item["_id"]
     uid = item["userId"]
@@ -296,6 +356,8 @@ async def _deliver_claimed(item: dict, send_fn, batch_guard=None, batch_snapshot
             await reserve_hourly_attempt(uid)
             if batch_guard and not await batch_guard():
                 raise HTTPException(409, "The approval window ended or the batch changed. No message was started.")
+            if pace_guard and not await pace_guard():
+                raise HTTPException(409, "The pacing slot could not be confirmed. No message was started.")
             result = await send_email(uid, item["recipient"], subject, body,
                                       attachment=attachment, expected_sender=metadata["senderEmail"])
         else:
@@ -370,7 +432,7 @@ async def _deliver_claimed(item: dict, send_fn, batch_guard=None, batch_snapshot
         }
 
 
-async def process_item(item_id: str, uid: str, send_fn, *, outreach_batch_id=None, batch_guard=None, batch_snapshot=None) -> dict:
+async def process_item(item_id: str, uid: str, send_fn, *, outreach_batch_id=None, batch_guard=None, batch_snapshot=None, pace_guard=None) -> dict:
     """Atomically claim a queued item and attempt delivery."""
     col = _col()
     now = datetime.now(timezone.utc)
@@ -390,7 +452,7 @@ async def process_item(item_id: str, uid: str, send_fn, *, outreach_batch_id=Non
             "status": existing["status"],
             "message": "Item is not in queued state.",
         }
-    return await _deliver_claimed(item, send_fn, batch_guard, batch_snapshot)
+    return await _deliver_claimed(item, send_fn, batch_guard, batch_snapshot, pace_guard)
 
 
 async def process_due_jobs(send_fn=None, uid: str | None = None) -> list[dict]:

@@ -47,6 +47,8 @@ class Campaign(BaseModel):
     locations: list[str] = Field(min_length=1, max_length=MAX_CITIES)
     stipend: Literal["Paid only", "Unpaid OK", "Any"]
     instructions: str = Field(default="", max_length=1000)
+    outreach_mode: Literal["draft_only", "auto_send"] = "draft_only"
+    min_match_score: int = Field(default=50, ge=0, le=100)
 
     @field_validator("locations")
     @classmethod
@@ -140,9 +142,13 @@ def google_connection_capabilities():
     common = all(os.getenv(key, "").strip() for key in (
         "SECRET_KEY", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
     ))
+    from services.google_oauth import redirect_uri
+
+    unified = common and bool(redirect_uri())
     return {
-        "gmail": common and bool(os.getenv("GMAIL_OAUTH_REDIRECT_URI", "").strip()),
-        "calendar": common and bool(os.getenv("CALENDAR_OAUTH_REDIRECT_URI", "").strip()),
+        "google": unified,
+        "gmail": unified or (common and bool(os.getenv("GMAIL_OAUTH_REDIRECT_URI", "").strip())),
+        "calendar": unified or (common and bool(os.getenv("CALENDAR_OAUTH_REDIRECT_URI", "").strip())),
         "scheduledEmail": scheduled_email_enabled(),
     }
 
@@ -161,6 +167,10 @@ async def home(user=Depends(agent_user)):
     return {
         "consented": bool(consent),
         "capabilities": google_connection_capabilities(),
+        "contactProviderLeadsEnabled": (
+            os.getenv("AGENT_CONTACT_PROVIDER_LEADS_ENABLED", "").strip().lower() == "true"
+            and any(os.getenv(key, "").strip() for key in ("HUNTER_API_KEY", "APOLLO_API_KEY"))
+        ),
         "dailyLimit": daily_cap["limit"],
         "dailyUsed": daily_cap["used"],
         "dailyRemaining": daily_cap["remaining"],
@@ -254,7 +264,8 @@ async def generate_draft_ai(campaign: str, data: GenerateDraftInput, user=Depend
     return await _generate_draft_ai(campaign, data, user)
 
 
-async def _generate_draft_ai(campaign: str, data: GenerateDraftInput, user: dict, *, pinned_version: str | None = None):
+async def _generate_draft_ai(campaign: str, data: GenerateDraftInput, user: dict, *,
+                             pinned_version: str | None = None, matched_skills: list[str] | None = None):
     db = _get_db()
     uid = user["uid"]
     camp = await require_active_campaign(db, uid, campaign)
@@ -279,6 +290,7 @@ async def _generate_draft_ai(campaign: str, data: GenerateDraftInput, user: dict
             recipient_name=data.recipientName,
             recipient_email=data.recipientEmail,
             instructions=camp.get("instructions", ""),
+            **({"matched_skills": matched_skills} if matched_skills is not None else {}),
         )
     except RuntimeError as exc:
         raise HTTPException(502, str(exc)) from exc
@@ -458,6 +470,39 @@ async def reapprove(identifier: str, data: ApprovalInput, user=Depends(agent_use
     return {"reapproved": True, "status": "Approved", "revision": draft["revision"] + 1}
 
 
+class GoogleConnectInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    services: list[Literal["gmail", "calendar"]] = Field(min_length=1, max_length=2)
+
+
+@router.post("/google/connect")
+async def google_connect(data: GoogleConnectInput | None = None, user=Depends(agent_user)):
+    from services.google_oauth import create_auth_url
+
+    return await create_auth_url(user["uid"], data.services if data else None)
+
+
+@router.post("/google/callback")
+async def google_callback(data: OAuthCallbackInput, user=Depends(agent_user)):
+    from services.google_oauth import exchange_code
+
+    return await exchange_code(user["uid"], data.code, data.state)
+
+
+@router.get("/google/status")
+async def google_status(user=Depends(agent_user)):
+    from services.google_oauth import get_connection_status
+
+    return await get_connection_status(user["uid"])
+
+
+@router.post("/google/disconnect")
+async def google_disconnect(user=Depends(agent_user)):
+    from services.google_oauth import disconnect
+
+    return await disconnect(user["uid"])
+
+
 # ── Gmail OAuth ────────────────────────────────────────────────────
 @router.post("/gmail/connect")
 async def gmail_connect(user=Depends(agent_user)):
@@ -473,6 +518,12 @@ async def gmail_connect(user=Depends(agent_user)):
 
 @router.post("/gmail/callback")
 async def gmail_callback(data: OAuthCallbackInput, user=Depends(agent_user)):
+    # Older clients interpret a Gmail redirect URI literally. A unified
+    # state is verifiable only by the unified exchange path.
+    if data.state.startswith("google-v2."):
+        from services.google_oauth import exchange_code as exchange_google
+
+        return await exchange_google(user["uid"], data.code, data.state)
     from services.gmail_oauth import exchange_code
     redirect_uri = os.getenv("GMAIL_OAUTH_REDIRECT_URI", "")
     return await exchange_code(user["uid"], data.code, data.state, redirect_uri)
@@ -481,6 +532,10 @@ async def gmail_callback(data: OAuthCallbackInput, user=Depends(agent_user)):
 @router.post("/gmail/disconnect")
 async def gmail_disconnect(user=Depends(agent_user)):
     from services.gmail_oauth import disconnect
+    from services.google_oauth import service_connection
+
+    if await service_connection(user["uid"], "gmail") is not None:
+        raise HTTPException(409, "Use Disconnect Google to remove the unified connection.")
     await disconnect(user["uid"])
     return {"disconnected": True}
 
@@ -513,6 +568,10 @@ async def calendar_callback(data: OAuthCallbackInput, user=Depends(agent_user)):
 @router.post("/calendar/disconnect")
 async def calendar_disconnect(user=Depends(agent_user)):
     from services.calendar_integration import disconnect
+    from services.google_oauth import service_connection
+
+    if await service_connection(user["uid"], "calendar") is not None:
+        raise HTTPException(409, "Use Disconnect Google to remove the unified connection.")
     await disconnect(user["uid"])
     return {"disconnected": True}
 
@@ -794,7 +853,8 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     from hashlib import sha256
     from pymongo.errors import DuplicateKeyError
     from services.company_discovery import search_companies
-    from services.resume import get_resume_meta
+    from services.job_research import enrich_matches
+    from services.resume import get_resume_meta, get_resume_text
     from services.send_queue import is_suppressed
 
     db, uid = _get_db(), user["uid"]
@@ -812,6 +872,8 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     if len(contacts) != 1:
         raise HTTPException(422, "No published application email. Apply on the employer’s listing.")
     contact = contacts[0]
+    if listing.get("outreach_channel") not in (None, "direct_email"):
+        raise HTTPException(422, "The employer has not confirmed direct email applications for this listing.")
     if await is_suppressed(uid, contact["email"]):
         raise HTTPException(422, "The published application email is suppressed.")
     outreach_key = sha256(f"{campaign}:{listing['name']}".encode()).hexdigest()
@@ -830,10 +892,16 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     }).to_list(2)
     if prior_versions:
         return prior_versions[0]
+    profile = await get_resume_text(uid, expected_version=meta["attachmentVersion"])
+    if profile is None:
+        raise HTTPException(409, "The résumé changed before drafting. Review the uploaded file.")
+    ranked, _ = enrich_matches([listing], profile)
+    evidence = ranked[0]
+    matched_skills = evidence.get("matched_skills", evidence.get("skillsMatches", []))
     generated = await _generate_draft_ai(
         campaign, GenerateDraftInput(company=listing["name"], companyUrl=listing["url"],
-                                     recipientName=contact.get("name", ""), listingTitle=listing["title"]),
-        user, pinned_version=meta["attachmentVersion"],
+                                     recipientName=contact.get("name") or "", listingTitle=listing["title"]),
+        user, pinned_version=meta["attachmentVersion"], matched_skills=matched_skills,
     )
     current = await get_resume_meta(uid)
     if not current or current.get("attachmentVersion") != meta["attachmentVersion"]:
@@ -851,6 +919,9 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     row = {
         **key, "campaign": campaign, "campaignRevision": campaign_revision(camp),
         "company": listing["name"], "listingTitle": listing["title"],
+        "companyDomain": listing.get("company_domain") or contact["email"].rsplit("@", 1)[-1].casefold(),
+        "matchScore": evidence.get("match_score"), "matchedSkills": matched_skills,
+        "outreachChannel": "direct_email",
         "recipient": contact["email"], "source": contact["source"], "listingUrl": listing["url"],
         "subject": subject, "body": body,
         "revision": 0, "status": "Drafted", "recipientVerified": True, "publishedApplication": True,

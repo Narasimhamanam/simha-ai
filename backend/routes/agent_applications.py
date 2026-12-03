@@ -1,6 +1,7 @@
 """User-reported website applications, separate from email delivery."""
 
 import hashlib
+import os
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -35,12 +36,13 @@ async def saved_openings(campaign: str, user=Depends(agent_user)):
     if not row or row.get("campaignRevision", 0) != campaign_revision(camp):
         return None
     timestamp = row["observedAt"]
-    return {**row["results"], "saved": True,
+    results = row["results"]
+    return {**results, "saved": True,
             "observedAt": timestamp.replace(tzinfo=timezone.utc) if timestamp.tzinfo is None else timestamp}
 
 
 @router.post("/campaigns/{campaign}/discover")
-async def discover_campaign_openings(campaign: str, user=Depends(agent_user)):
+async def discover_campaign_openings(campaign: str, include_provider_leads: bool = False, user=Depends(agent_user)):
     from services.company_discovery import search_companies
     from services.job_research import enrich_matches
     from services.resume import get_resume_text
@@ -50,7 +52,8 @@ async def discover_campaign_openings(campaign: str, user=Depends(agent_user)):
     if not camp:
         raise HTTPException(404, "Campaign not found.")
     result = await search_companies(role=camp["role"], locations=camp["locations"], goal=camp["goal"],
-                                    include_trackers=True)
+                                    include_trackers=True,
+                                    **({"include_provider_leads": True} if include_provider_leads and os.getenv("AGENT_CONTACT_PROVIDER_LEADS_ENABLED", "").strip().lower() == "true" else {}))
     try:
         resume_text = await get_resume_text(uid) or ""
     except HTTPException as exc:
@@ -108,7 +111,7 @@ async def mark_website_application(campaign: str, data: WebsiteApplication, user
         raise HTTPException(409, "Could not identify this website listing. Refresh discovery and try again.")
     row = candidates[0]
     identifier = hashlib.sha256(f"{uid}:{campaign}:{row['url']}:{row['title']}".encode()).hexdigest()
-    record = {"_id": identifier, "userId": uid, "campaignId": campaign, "status": "applied",
+    record = {"_id": identifier, "userId": uid, "campaignId": campaign, "status": "applied", "outreachStatus": "applied_on_portal",
               **{key: row[key] for key in ("title", "url", "name", "location")}, "appliedAt": datetime.now(timezone.utc)}
     key = {"_id": identifier, "userId": uid}
     try:

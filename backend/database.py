@@ -135,6 +135,8 @@ async def ensure_indexes():
             await database.agent_send_queue.create_index([("status", 1), ("scheduledFor", 1)])
             await database.agent_send_queue.create_index("idempotencyKey")
             await database.agent_send_queue.create_index([("outreachBatchId", 1), ("status", 1)])
+            await database.agent_send_queue.create_index([("userId", 1), ("discoveredRecipientKey", 1), ("status", 1)])
+            await database.agent_send_queue.create_index([("userId", 1), ("discoveredRoleKey", 1), ("status", 1)])
             await database.agent_outreach_batches.create_index([("status", 1), ("executeBefore", 1)])
             await database.agent_outreach_batches.create_index([("status", 1), ("leaseUntil", 1)])
             await database.agent_outreach_batches.create_index([("userId", 1), ("campaignId", 1), ("createdAt", -1)])

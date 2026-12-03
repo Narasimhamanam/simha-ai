@@ -1,4 +1,5 @@
 import Appearance from "../ui/Appearance";
+import { SettingsGoogleConnection } from "./ConnectionStatus";
 import { useState } from "react";
 import { Settings, User, Mail, Camera, Check, Shield, Cpu, Sparkles, Zap, Crown } from "lucide-react";
 import { formatInr, usePlans } from "../config/plans";
@@ -39,6 +40,7 @@ export default function SettingsPage({
     { id: "profile", label: "Profile", icon: User },
     { id: "pass", label: "Simha Pro & Plan", icon: Zap },
     { id: "account", label: "Security", icon: Shield },
+    { id: "connections", label: "Connections", icon: Mail },
     { id: "model", label: "AI Architecture", icon: Cpu },
   ];
 
@@ -64,7 +66,7 @@ export default function SettingsPage({
         <div className="max-w-2xl mx-auto">
           
           {/* Tab bar */}
-          <div className="flex items-center gap-1 mb-6 p-1 rounded-xl bg-text/5 border border-[var(--border)]">
+          <div className="flex flex-wrap items-center gap-1 mb-6 p-1 rounded-xl bg-text/5 border border-[var(--border)]">
             {tabs.map(({ id, label, icon: Icon }) => {
               const active = tab === id;
               return (
@@ -174,6 +176,8 @@ export default function SettingsPage({
                 </div>
               </div>
             )}
+
+            {tab === "connections" && (isPro ? <SettingsGoogleConnection /> : <p className="text-sm">Gmail and Calendar connections in Agent Mode are available with Simha Pro.</p>)}
 
             {/* SECURITY TAB */}
             {tab === "account" && (

@@ -346,7 +346,8 @@ def test_saved_discovery_uses_campaign_filters_and_is_owner_scoped(api, monkeypa
     assert fresh.status_code == 200 and fresh.json()["saved"] is False
     discover.assert_awaited_once_with(role="Backend Developer", locations=["Hyderabad"], goal="Job", include_trackers=True)
     saved = client.get(base + "/openings").json()
-    assert saved["companies"] == result["companies"] and saved["saved"] is True
+    assert saved["companies"] == fresh.json()["companies"] and saved["saved"] is True
+    assert saved["companies"][0]["role_title"] == "Backend Developer"
     assert saved["observedAt"] == fresh.json()["observedAt"]
     identity["uid"] = "second-user"
     assert client.get(base + "/openings").status_code == 404
@@ -370,7 +371,10 @@ def test_discovery_ranks_public_evidence_with_local_resume_without_exposing_resu
     monkeypatch.setattr("services.company_discovery.search_companies", search)
     base = "/api/agent/campaigns/campaign"
     result = client.post(base + "/discover").json()
-    assert result["searchDetails"] == {"emailResults": 1, "websiteResults": 1, "compensationResults": 1, "resumeSkillsUsed": 2}
+    details = result["searchDetails"]
+    assert all(details[key] == expected for key, expected in (
+        ("emailResults", 1), ("websiteResults", 1), ("compensationResults", 1), ("resumeSkillsUsed", 2),
+    ))
     assert result["companies"][0]["skillsMatches"] == ["Python"]
     assert result["companies"][1]["skillsMatches"] == ["React"]
     assert "private-example" not in str(result)
@@ -379,3 +383,55 @@ def test_discovery_ranks_public_evidence_with_local_resume_without_exposing_resu
     assert client.get(base + "/openings").json()["companies"] == result["companies"]
     db.agent_campaigns.docs[0]["revision"] = 3
     assert client.get(base + "/openings").json() is None
+
+
+def test_paced_campaign_requires_pdf_confirmed_match_and_owner_batch_approval(api, monkeypatch):
+    """Changing modes does not make discovery, drafting or preview an email action."""
+    from datetime import datetime, timezone
+    from services.gmail_oauth import get_connection_status
+    client, db, _ = api
+    monkeypatch.setenv("AGENT_OUTREACH_WORKER_ENABLED", "true")
+    sender = AsyncMock(side_effect=AssertionError("HTTP preview and approval must never call Gmail"))
+    monkeypatch.setattr("services.gmail_oauth.send_email", sender)
+    assert callable(get_connection_status)
+    db.agent_campaigns.docs.append({
+        "_id": "paced", "userId": "qa-user", "outreach_mode": "auto_send", "min_match_score": 65,
+        "role": "Python developer", "goal": "Job", "locations": ["Pune"],
+    })
+    version = "b" * 32
+    db.agent_resumes.docs.append({"_id": "qa-resume", "format": "txt", "fileName": "qa.txt",
+                                  "userId": "qa-user", "attachmentVersion": version})
+    db.gmail_oauth.docs.append({"_id": "tokens:qa-user", "email": "sender@example.test",
+                                "refreshToken": "mock-record"})
+    draft = {"_id": "c" * 32, "userId": "qa-user", "campaign": "paced", "revision": 0,
+             "status": "Drafted", "publishedApplication": True, "recipientVerified": True,
+             "resumeVersion": version, "recipient": "careers@employer.test", "subject": "Subject", "body": "Review.",
+             "matchScore": 64, "outreachChannel": "direct_email", "companyDomain": "employer.test",
+             "company": "Employer", "listingTitle": "Python Developer"}
+    db.agent_drafts.docs.append(draft)
+    body = {"drafts": [{"id": draft["_id"], "revision": 0}], "resumeVersion": version,
+            "senderEmail": "sender@example.test"}
+    path = "/api/agent/campaigns/paced/batches/preview"
+    assert client.post(path, json=body).status_code == 422
+    db.agent_resumes.docs[0]["format"] = "pdf"
+    db.agent_resumes.docs[0]["fileName"] = "qa.pdf"
+    assert client.post(path, json=body).status_code == 422  # a score of 64 is below the owner's limit of 65
+    draft["matchScore"] = 65
+    draft["outreachChannel"] = "portal_only"
+    assert client.post(path, json=body).status_code == 422
+    draft["outreachChannel"] = "direct_email"
+    response = client.post(path, json=body)
+    assert response.status_code == 201, response.text
+    reviewed = response.json()
+    assert reviewed["outreachMode"] == "auto_send" and reviewed["items"][0]["matchScore"] == 65
+    assert reviewed["status"] == "previewed"
+    assert not db.agent_send_queue.docs
+    endpoint = f"/api/agent/batches/{reviewed['id']}/approve"
+    assert client.post(endpoint, json={"previewHash": "a" * 64}).status_code == 409
+    approved = client.post(endpoint, json={"previewHash": reviewed["previewHash"]})
+    assert approved.status_code == 202, approved.text
+    assert approved.json()["status"] == "approved"
+    batch = db.agent_outreach_batches.docs[0]
+    assert (batch["executeBefore"] - datetime.now(timezone.utc)).total_seconds() > 80 * 60
+    assert not db.agent_send_queue.docs
+    sender.assert_not_called()

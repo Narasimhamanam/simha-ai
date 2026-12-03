@@ -32,6 +32,8 @@ export default function AgentBatchStatus({
 }) {
   const [now, setNow] = useState(Date.now);
   const previewed = batch.status === "previewed";
+  const paced = (batch.outreachMode || batch.outreach_mode) === "auto_send";
+  const nextSend = paced && isBatchInProgress(batch) ? statusTime(batch.nextSendAt) : "";
   useEffect(() => {
     if (!previewed) return;
     const expires = parseAgentTimestamp(batch.expiresAt);
@@ -45,6 +47,8 @@ export default function AgentBatchStatus({
     <section aria-label={previewed ? "Review exact batch" : "Batch status"} className="rounded-xl border border-[var(--border)] p-4 space-y-3">
       <h4 className="font-semibold">{previewed ? "Review exact batch" : "Batch status"}</h4>
       {!previewed && <p role="status">{statusLabels[batch.status] || batch.status}</p>}
+      {paced && <p className="text-sm">Auto-send after approval. Approved emails are paced roughly 2–5 minutes apart, subject to hourly and daily limits.</p>}
+      {nextSend && <p className="text-sm">Next eligible send: {nextSend}</p>}
       {batch.message && <p className="text-xs">{batch.message}</p>}
       {uncertain && (
         <p className="text-sm" role="alert">Approval could not be confirmed. Check the saved status before taking another action. Do not approve this preview again.</p>
@@ -55,7 +59,7 @@ export default function AgentBatchStatus({
           <p className="text-sm break-words">From: {batch.senderEmail || "No Gmail sender connected"}</p>
           <p className="text-sm break-words">Attachment on every email: <strong>{batch.resumeFileName}</strong></p>
           <p className="text-xs text-[var(--muted)]">
-            {batch.items.length} of {batch.selectedCount} selected drafts fit the current limits.
+            {batch.items.length} of {batch.selectedCount} selected drafts are eligible now{paced ? " under the match score and sending limits" : " under the sending limits"}.
             {batch.capacity && ` Remaining at preview: ${batch.capacity.hourlyRemaining} this hour, ${batch.capacity.dailyRemaining} today.`}
           </p>
           {batch.deferredCount > 0 && (
@@ -93,7 +97,7 @@ export default function AgentBatchStatus({
         {previewed && (
           <button type="button" className="btn-primary" onClick={onApprove}
             disabled={busy || capacityChanged || invalidPreview || Boolean(refreshError) || !canApprovePreview(batch, { gmailUsable, gmailEmail, attachmentVersion, uncertain, now })}>
-            Approve &amp; send {batch.items.length} with résumé
+            {paced ? "Approve & queue" : "Approve & send"} {batch.items.length} with résumé
           </button>
         )}
         {(uncertain || isBatchInProgress(batch) || refreshError) &&
