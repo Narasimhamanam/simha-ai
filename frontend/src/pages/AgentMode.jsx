@@ -104,6 +104,8 @@ export default function AgentMode({ navigate, onReauth }) {
   const [batchDeliveryReason, setBatchDeliveryReason] = useState("");
   const [batchCapacity, setBatchCapacity] = useState(null);
   const outreachHeadingRef = useRef(null);
+  const selectDraftsRef = useRef(null);
+  const campaignModeRef = useRef(null);
   const exactReviewRef = useRef(null);
   const websiteHeadingRef = useRef(null);
   const [draftForm, setDraftForm] = useState({
@@ -328,6 +330,7 @@ export default function AgentMode({ navigate, onReauth }) {
     setCampaignCities(campaign.locations || []);
     setCampaignLocationError("");
     setError("");
+    focusWorkflow(campaignModeRef);
   }
 
   async function refreshCampaignConflict(previous) {
@@ -681,6 +684,11 @@ export default function AgentMode({ navigate, onReauth }) {
     run(async () => {
       try {
         const options = { timeout: 8000 };
+        const { data: home } = await API.get("/api/agent/home", options);
+        setCapabilities(home.capabilities || {});
+        setBatchDeliveryReason(home.outreachDeliveryReason || "");
+        setBatchCapacity(home.batchCapacity || null);
+        setDailyCap({ used: home.dailyUsed || 0, limit: home.dailyLimit || 25 });
         let batch;
         try {
           batch = persistedBatch
@@ -695,10 +703,14 @@ export default function AgentMode({ navigate, onReauth }) {
         setLoadedBatchCampaign(selected);
         setBatchRefreshError("");
         if (batch && batch.status !== "previewed" && !isBatchInProgress(batch)) await refreshAfterBatch(selected);
+        if (home.capabilities?.outreachDelivery === true && batch?.deliveryAvailable !== false) {
+          setOutreachError("");
+          setStatusMsg("Email delivery is available. Nothing was sent.");
+        }
       } catch {
-        setBatchRefreshError("Could not confirm the saved batch status. Try checking again.");
+        setBatchRefreshError("Could not confirm email delivery or batch status. Try checking again.");
       }
-    });
+    }, "", "Checking email delivery…");
   }
 
   function handleCancelBatch() {
@@ -1014,6 +1026,10 @@ export default function AgentMode({ navigate, onReauth }) {
       onPrepare={handlePrepareBatch}
       onReview={handleBatchPreview}
       onOpenReview={() => focusWorkflow(exactReviewRef)}
+      onCheckDelivery={deliveryAvailable === false ? handleCheckBatchStatus : undefined}
+      deliveryChecking={pendingAction === "Checking email delivery…"}
+      onSelectDrafts={sendableDrafts.length > 0 && !reviewedDrafts.length && !batchReview
+        ? () => focusWorkflow(selectDraftsRef) : undefined}
     />
   );
 
@@ -1189,9 +1205,9 @@ export default function AgentMode({ navigate, onReauth }) {
                     </label>
                     <label>
                       Outreach mode{" "}
-                      <select name="outreach_mode" defaultValue={editingCampaign?.outreach_mode || "draft_only"}
+                      <select ref={campaignModeRef} name="outreach_mode" defaultValue={editingCampaign?.outreach_mode || "draft_only"}
                         className="ml-2 rounded border border-[var(--border)] bg-transparent p-1" aria-describedby="outreach-mode-help">
-                        <option value="draft_only">Draft only</option>
+                        <option value="draft_only">Draft only (review and send manually)</option>
                         <option value="auto_send">Auto-send after approval</option>
                       </select>
                     </label>
@@ -1337,8 +1353,15 @@ export default function AgentMode({ navigate, onReauth }) {
 
                     {sendableDrafts.length > 0 && (
                       <section className="space-y-2 rounded-xl border border-[var(--border)] p-4" aria-label="Résumé outreach batch">
-                        <h4 className="font-semibold">Select drafts for batch review</h4>
+                        <h4 className="font-semibold" ref={selectDraftsRef} tabIndex={-1}>Select drafts for batch review</h4>
                         <p className="text-xs text-[var(--muted)]">Save any edits in Draft review first. Select up to {MAX_EMAIL_BATCH}, one draft per recipient. The preview shows the exact messages and attachment.</p>
+                        {pacedCampaign && sendableDrafts.some((draft) => !isDraftEligibleForBatch(draft, activeCampaign)) && (
+                          <div className="space-y-1 text-sm">
+                            <p>Auto-send requires a published skills score of {activeCampaign.min_match_score ?? 50}/100 or higher. To review and send these drafts manually, edit this campaign and choose Draft only. Review the messages again after saving.</p>
+                            <button type="button" className="btn-ghost" disabled={busy || batchReview || batchInProgress}
+                              onClick={() => startEditCampaign(activeCampaign)}>Edit campaign sending mode</button>
+                          </div>
+                        )}
                         {sendableDrafts.map((draft) => (
                           <label key={draft._id} className="flex gap-2 items-center text-sm">
                             <input type="checkbox" checked={selectedDrafts.includes(draft._id)}
@@ -1622,12 +1645,16 @@ export default function AgentMode({ navigate, onReauth }) {
                                   value="approve"
                                   title={!draft.recipientVerified ? "Verify recipient first" : undefined}
                                 >
-                                  Approve final message
+                                  Approve draft (does not send)
                                 </button>
                                 <button className="btn-ghost" disabled={busy || !!batchReview} value="skip">
                                   Skip
                                 </button>
                               </>
+                            )}
+                            {draft.publishedApplication && sendableDrafts.some((item) => item._id === draft._id) && !batchReview && (
+                              <button type="button" className="btn-ghost" disabled={busy}
+                                onClick={() => focusWorkflow(selectDraftsRef)}>Go to email review &amp; send</button>
                             )}
                             {draft.status === "Approved" && !draft.publishedApplication && (
                               <>
