@@ -4,7 +4,7 @@ import API from "../services/api";
 
 export default function PaymentStatusPage({ onReturnToWorkspace, onRetryPayment }) {
   const [status, setStatus] = useState("PENDING"); // PENDING | SUCCESS | FAILED
-  const [message, setMessage] = useState("We're verifying your payment with Cashfree...");
+  const [message, setMessage] = useState("We're verifying your payment status...");
   const [expiryDate, setExpiryDate] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -31,7 +31,7 @@ export default function PaymentStatusPage({ onReturnToWorkspace, onRetryPayment 
 
         if (data.status === "SUCCESS") {
           setStatus("SUCCESS");
-          setMessage(data.message || "Your Simha 7-Day Pass is active.");
+          setMessage(data.message || "Your Simha Pro plan is active.");
           if (data.access_expires_at) {
             const dt = new Date(data.access_expires_at);
             setExpiryDate(
@@ -45,7 +45,7 @@ export default function PaymentStatusPage({ onReturnToWorkspace, onRetryPayment 
           setLoading(false);
         } else if (data.status === "PENDING" && pollCount < maxPolls) {
           pollCount++;
-          setMessage(`Awaiting confirmation from Cashfree (attempt ${pollCount}/${maxPolls})...`);
+          setMessage(`Awaiting payment confirmation (attempt ${pollCount}/${maxPolls})...`);
           timer = setTimeout(checkVerification, 3000);
         } else if (data.status === "PENDING") {
           setStatus("PENDING");
@@ -93,7 +93,7 @@ export default function PaymentStatusPage({ onReturnToWorkspace, onRetryPayment 
             </div>
             <div className="flex items-center justify-center gap-1.5 text-[11px] text-[var(--muted)] mb-4">
               <ShieldCheck size={13} className="text-[var(--primary)]" />
-              <span>Server-side verification with Cashfree</span>
+              <span>Server-side payment verification</span>
             </div>
             {!loading && (
               <button
@@ -117,7 +117,7 @@ export default function PaymentStatusPage({ onReturnToWorkspace, onRetryPayment 
               Payment Successful 🎉
             </h2>
             <p className="text-xs font-semibold text-[var(--primary)] mb-4">
-              Your Simha 7-Day Pass is active.
+              Your Simha Pro access is active.
             </p>
             
             {expiryDate && (

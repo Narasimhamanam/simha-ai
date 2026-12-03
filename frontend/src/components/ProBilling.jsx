@@ -62,7 +62,7 @@ function BillingAccount({ user, onLegal, onPaymentSuccess }) {
     }
     try {
       await loadCheckout();
-      const { data } = await API.post("/api/payments/create-order", { plan });
+      const { data } = await API.post("/api/payments/create-order", { plan }, { skipRetry: true });
       const checkout = new window.Razorpay({
         key: data.key_id, order_id: data.order_id, amount: data.amount,
         currency: data.currency, name: "Simha AI", description: bill.plans[plan].name,
@@ -81,9 +81,15 @@ function BillingAccount({ user, onLegal, onPaymentSuccess }) {
           }
         },
       });
+      checkout.on("payment.failed", async (resp) => {
+        setMessage(resp?.error?.description || "Payment was not completed.");
+        await refresh();
+        release();
+      });
       checkout.open();
-    } catch {
-      setMessage("Checkout is unavailable. Please try again.");
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      setMessage(typeof detail === "string" ? detail : "Checkout is unavailable. Please try again.");
       release();
     }
   }
@@ -95,9 +101,11 @@ function BillingAccount({ user, onLegal, onPaymentSuccess }) {
       !bill ? <p role="status">Loading billing.</p> : <>
         <p>Current plan <strong>{bill.plan === "pro" ? "Pro" : "Free"}</strong>
           {bill.expires && <> · Expires {new Date(bill.expires).toLocaleDateString("en-IN")}</>}</p>
+        {bill.checkout_mode === "disabled" && <p role="status">Checkout is not available yet.</p>}
+        {bill.checkout_mode === "test" && <p role="status">Razorpay Test Mode. No real charge.</p>}
         <div className="pro-options">{Object.entries(bill.plans).map(([key, plan]) =>
           <div key={key}><h3>{plan.name}</h3><p>{money(plan.amount)} for {plan.days} days</p>
-            <button disabled={busy || bill.plan === "pro"} onClick={() => buy(key)}>Choose {plan.name}</button></div>)}</div>
+            <button disabled={busy || bill.plan === "pro" || !["test", "live"].includes(bill.checkout_mode)} onClick={() => buy(key)}>Choose {plan.name}</button></div>)}</div>
         <nav aria-label="Checkout policies">{[["terms","Terms"],["privacy","Privacy"],["refund","Refunds and cancellations"]].map(([key,label]) =>
           <button key={key} onClick={() => onLegal(key)}>{label}</button>)}</nav>
         <h3>Payment history</h3>

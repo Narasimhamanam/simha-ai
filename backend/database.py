@@ -126,12 +126,17 @@ async def ensure_indexes():
     try:
         database = _get_db()
         if database is not None:
+            await database.razorpay_orders.create_index([("userId", 1), ("status", 1), ("currentPeriodEnd", -1)])
             await database.agent_limits.create_index("expires", expireAfterSeconds=0)
             await database.agent_campaigns.create_index([("userId", 1), ("createdAt", -1)])
             await database.agent_drafts.create_index([("userId", 1), ("campaign", 1)])
             await database.agent_resumes.create_index("userId", unique=True)
             await database.agent_send_queue.create_index([("userId", 1), ("createdAt", -1)])
+            await database.agent_send_queue.create_index([("status", 1), ("scheduledFor", 1)])
             await database.agent_send_queue.create_index("idempotencyKey")
+            await database.agent_suppressions.create_index([("userId", 1), ("email", 1)], unique=True)
+            await database.agent_templates.create_index([("userId", 1), ("createdAt", -1)])
+            await database.agent_daily_caps.create_index([("userId", 1), ("istDate", 1)])
             await database.gmail_oauth.create_index("_id")
             await database.calendar_oauth.create_index("_id")
             await database.calendar_events.create_index([("userId", 1), ("requestId", 1)], unique=True)

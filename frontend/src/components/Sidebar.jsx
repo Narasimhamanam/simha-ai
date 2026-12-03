@@ -14,7 +14,7 @@ const NAV_ITEMS = [
   { id: "email", icon: Mail, label: "Email Composer" },
   { id: "calendar", icon: CalendarDays, label: "AI Scheduler" },
   { id: "url", icon: Globe, label: "URL Research" },
-  { id: "pricing", icon: Zap, label: "Simha Pass (₹99)" },
+  { id: "pricing", icon: Zap, label: "Simha Pro" },
   { id: "history", icon: History, label: "Chat History" },
   { id: "settings", icon: Settings, label: "Settings" },
 ];

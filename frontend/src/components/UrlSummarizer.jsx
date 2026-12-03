@@ -21,11 +21,16 @@ export default function UrlSummarizer({ onClose, credits, fetchCredits, userEmai
       const res = await API.post("/summarize-url", { url: cleanUrl, user_email: userEmail || "" });
       setResult(res.data);
     } catch (err) {
-      setError(
-        err?.response?.data?.detail?.includes("readable content")
-          ? "This webpage does not contain enough extractable text."
-          : "Unable to reach or parse this webpage."
-      );
+      const detail = err?.response?.data?.detail;
+      if (detail?.code === "PLAN_REQUIRED") {
+        setError("Simha Pro is required for URL Research. Upgrade in Simha Pro to unlock.");
+      } else if (typeof detail === "string" && detail) {
+        setError(detail);
+      } else if (typeof detail?.message === "string" && detail.message) {
+        setError(detail.message);
+      } else {
+        setError("Unable to reach or parse this webpage.");
+      }
     } finally { setLoading(false); if (fetchCredits) fetchCredits(); }
   };
 

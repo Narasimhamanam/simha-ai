@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import API from "../services/api";
 
 const locations = ["Guntur", "Vijayawada", "Amaravati"];
+const OAUTH_QUERY_KEYS = [
+  "oauth", "code", "state", "scope", "authuser",
+  "prompt", "error", "error_description", "hd", "iss", "session_state",
+];
 
 const EMPTY_CALENDAR = {
   title: "",
@@ -12,17 +16,24 @@ const EMPTY_CALENDAR = {
   description: "",
 };
 
-export default function AgentMode({ navigate }) {
+export default function AgentMode({ navigate, onReauth }) {
   const [access, setAccess] = useState("loading");
   const [consented, setConsented] = useState(false);
   const [resumeMeta, setResumeMeta] = useState(null);
   const [gmailConnected, setGmailConnected] = useState(false);
+  const [gmailEmail, setGmailEmail] = useState("");
   const [calendarConnected, setCalendarConnected] = useState(false);
+  const [dailyCap, setDailyCap] = useState({ used: 0, limit: 25 });
 
   const [campaigns, setCampaigns] = useState([]);
   const [selected, setSelected] = useState("");
   const [drafts, setDrafts] = useState([]);
   const [queue, setQueue] = useState([]);
+  const [suppressions, setSuppressions] = useState([]);
+  const [suppressionInput, setSuppressionInput] = useState("");
+  const [templates, setTemplates] = useState([]);
+  const [templateForm, setTemplateForm] = useState({ name: "", subject: "", body: "" });
+  const [scheduleInputs, setScheduleInputs] = useState({});
 
   const [discovery, setDiscovery] = useState({ configured: true, companies: [], message: "" });
   const [draftForm, setDraftForm] = useState({
@@ -42,48 +53,104 @@ export default function AgentMode({ navigate }) {
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
 
+  const [attempt, setAttempt] = useState(0);
+  // Snapshot the callback before the effect removes the one-time data from the URL.
+  const [oauthParams] = useState(() => new URLSearchParams(window.location.search));
+  const oauthRequest = useRef(null);
+  const oauthHandled = useRef(false);
+
   const loadWorkspace = useCallback(async (signal) => {
     const { data } = await API.get("/api/agent/home", { signal });
-    const [campRes, queueRes] = await Promise.all([
+    if (signal.aborted) return;
+    setAccess("available");
+    setConsented(Boolean(data.consented));
+    setResumeMeta(data.resume || null);
+    setGmailConnected(Boolean(data.gmailConnected));
+    setGmailEmail(data.gmailEmail || "");
+    setCalendarConnected(Boolean(data.calendarConnected));
+    setDailyCap({ used: data.dailyUsed || 0, limit: data.dailyLimit || 25 });
+    const results = await Promise.allSettled([
       API.get("/api/agent/campaigns", { signal }),
       API.get("/api/agent/queue", { signal }),
+      API.get("/api/agent/suppressions", { signal }),
+      API.get("/api/agent/templates", { signal }),
     ]);
-    if (!signal?.aborted) {
-      setConsented(Boolean(data.consented));
-      setResumeMeta(data.resume || null);
-      setGmailConnected(Boolean(data.gmailConnected));
-      setCalendarConnected(Boolean(data.calendarConnected));
-      setCampaigns(campRes.data || []);
-      setQueue(queueRes.data || []);
-      setAccess("available");
+    if (signal.aborted) return;
+    if (results[0].status === "fulfilled") setCampaigns(results[0].value.data || []);
+    if (results[1].status === "fulfilled") setQueue(results[1].value.data || []);
+    if (results[2].status === "fulfilled") setSuppressions(results[2].value.data || []);
+    if (results[3].status === "fulfilled") setTemplates(results[3].value.data || []);
+    if (results.slice(0, 2).some((result) => result.status === "rejected")) {
+      setError("Could not load campaigns or the sending queue.");
     }
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    const params = new URLSearchParams(window.location.search);
+    const params = oauthParams;
     const code = params.get("code");
     const state = params.get("state");
     const oauthKind = params.get("oauth");
+    const oauthError = params.get("error");
+
+    // Synchronously strip OAuth params & keep URL on /agent so refreshes stay inside Agent Mode
+    if (!oauthHandled.current && (oauthKind === "gmail" || oauthKind === "calendar")) {
+      const cleanUrl = new URL(window.location.href);
+      for (const key of OAUTH_QUERY_KEYS) cleanUrl.searchParams.delete(key);
+      cleanUrl.pathname = "/agent";
+      window.history.replaceState(window.history.state, "", cleanUrl);
+    }
 
     (async () => {
-      try {
-        if (code && state && (oauthKind === "gmail" || oauthKind === "calendar")) {
-          const endpoint = oauthKind === "gmail" ? "/api/agent/gmail/callback" : "/api/agent/calendar/callback";
-          await API.post(endpoint, { code, state }, { signal: controller.signal });
-          window.history.replaceState({}, "", window.location.pathname);
-          setStatusMsg(`${oauthKind === "gmail" ? "Gmail" : "Google Calendar"} connected.`);
+      if (!oauthHandled.current && (oauthKind === "gmail" || oauthKind === "calendar")) {
+        await Promise.resolve();
+        if (controller.signal.aborted) return;
+        const service = oauthKind === "gmail" ? "Gmail" : "Google Calendar";
+        if (oauthError === "access_denied") {
+          if (!controller.signal.aborted) {
+            setStatusMsg(`${service} authorization cancelled. You can continue using Agent Mode or connect anytime.`);
+          }
+        } else if (!code || !state || oauthError) {
+          if (!controller.signal.aborted) {
+            setError(`Could not connect ${service}. Use Connect to try again.`);
+          }
+        } else {
+          try {
+            // Authorization codes are single use; never retry an ambiguous exchange.
+            oauthRequest.current ??= API.post(
+              `/api/agent/${oauthKind}/callback`, { code, state }, { skipRetry: true },
+            );
+            const { data } = await oauthRequest.current;
+            if (!controller.signal.aborted) {
+              if (oauthKind === "gmail" && data?.email) setGmailEmail(data.email);
+              setStatusMsg(`${service} connected${data?.email ? ` (${data.email})` : ""}.`);
+            }
+          } catch (cbErr) {
+            if (!controller.signal.aborted) {
+              const detail = cbErr?.response?.data?.detail;
+              const msg = typeof detail === "string" ? detail : `Could not connect ${service}. Use Connect to try again.`;
+              setError(msg);
+            }
+          }
         }
+        if (!controller.signal.aborted) oauthHandled.current = true;
+      }
+      if (controller.signal.aborted) return;
+      try {
         await loadWorkspace(controller.signal);
       } catch (err) {
         if (!controller.signal.aborted) {
-          setAccess(err?.response?.data?.detail?.code === "PLAN_REQUIRED" ? "locked" : "error");
+          const status = err?.response?.status;
+          const codeVal = err?.response?.data?.detail?.code;
+          if (status === 403 && codeVal === "PLAN_REQUIRED") setAccess("locked");
+          else if (status === 401) setAccess("expired");
+          else setAccess("error");
         }
       }
     })();
 
     return () => controller.abort();
-  }, [loadWorkspace]);
+  }, [loadWorkspace, attempt, oauthParams]);
 
   async function run(operation, successText = "") {
     setBusy(true);
@@ -266,9 +333,93 @@ export default function AgentMode({ navigate }) {
   function handleDisconnectOAuth(kind) {
     run(async () => {
       await API.post(`/api/agent/${kind}/disconnect`);
-      if (kind === "gmail") setGmailConnected(false);
-      else setCalendarConnected(false);
+      if (kind === "gmail") {
+        setGmailConnected(false);
+        setGmailEmail("");
+      } else {
+        setCalendarConnected(false);
+      }
     }, `${kind === "gmail" ? "Gmail" : "Google Calendar"} disconnected.`);
+  }
+
+  function handleAddSuppression(event) {
+    event.preventDefault();
+    const email = suppressionInput.trim();
+    if (!email) return;
+    run(async () => {
+      const { data } = await API.post("/api/agent/suppressions", { email, reason: "manual" });
+      setSuppressions((items) => [data, ...items.filter((x) => x.email !== data.email)]);
+      setSuppressionInput("");
+    }, `Added ${email} to suppression list.`);
+  }
+
+  function handleRemoveSuppression(email) {
+    run(async () => {
+      await API.delete(`/api/agent/suppressions/${encodeURIComponent(email)}`);
+      setSuppressions((items) => items.filter((x) => x.email !== email));
+    }, `Removed ${email} from suppression list.`);
+  }
+
+  function handleSaveTemplate(event) {
+    event.preventDefault();
+    run(async () => {
+      const { data } = await API.post("/api/agent/templates", templateForm);
+      setTemplates((items) => [data, ...items]);
+      setTemplateForm({ name: "", subject: "", body: "" });
+    }, "Template saved.");
+  }
+
+  function handleDeleteTemplate(id) {
+    run(async () => {
+      await API.delete(`/api/agent/templates/${id}`);
+      setTemplates((items) => items.filter((t) => t._id !== id));
+    }, "Template deleted.");
+  }
+
+  function handleApplyTemplate(tpl) {
+    const active = campaigns.find((c) => c._id === selected);
+    const fill = (txt) =>
+      txt
+        .replaceAll("{{company}}", draftForm.company || "your team")
+        .replaceAll("{{role}}", active?.role || "this role")
+        .replaceAll("{{recipientName}}", draftForm.recipientName || "there");
+    setDraftForm((prev) => ({ ...prev, subject: fill(tpl.subject), body: fill(tpl.body) }));
+    setStatusMsg(`Applied template "${tpl.name}".`);
+  }
+
+  function handleCreateFollowUp(draftId) {
+    run(async () => {
+      const { data } = await API.post(`/api/agent/drafts/${draftId}/follow-up`, {});
+      setDrafts((items) => [...items, data]);
+    }, "Follow-up draft created (verify & approve before sending).");
+  }
+
+  function handleScheduleDraft(draftId) {
+    const when = scheduleInputs[draftId];
+    if (!when) {
+      setError("Choose a date and time before scheduling.");
+      return;
+    }
+    run(async () => {
+      await API.post(`/api/agent/drafts/${draftId}/schedule`, { scheduledFor: when });
+      const { data } = await API.get(`/api/agent/queue?campaign=${encodeURIComponent(selected)}`);
+      setQueue(data || []);
+    }, "Approved draft scheduled in queue.");
+  }
+
+  function handleProcessDueQueue() {
+    run(async () => {
+      const { data } = await API.post("/api/agent/queue/process-due");
+      const [draftsRes, queueRes, homeRes] = await Promise.all([
+        API.get(`/api/agent/campaigns/${selected}/drafts`),
+        API.get(`/api/agent/queue?campaign=${encodeURIComponent(selected)}`),
+        API.get("/api/agent/home"),
+      ]);
+      setDrafts(draftsRes.data || []);
+      setQueue(queueRes.data || []);
+      setDailyCap({ used: homeRes.data.dailyUsed || 0, limit: homeRes.data.dailyLimit || 25 });
+      setStatusMsg(`Processed ${data.processed || 0} due job(s).`);
+    });
   }
 
   function handleResolveQueue(itemId, resolution) {
@@ -335,8 +486,17 @@ export default function AgentMode({ navigate }) {
         <h1 className="text-3xl font-semibold">Agent Mode</h1>
 
         {access === "loading" && <p role="status">Checking Pro access.</p>}
+        {access === "expired" && (
+          <section role="alert" className="rounded-2xl border border-[var(--border)] p-6 space-y-3">
+            <h2 className="text-xl font-semibold">Session Expired</h2>
+            <p className="text-sm text-[var(--muted)]">Your authentication session has expired. Sign in again to access Agent Mode.</p>
+            <button className="btn-primary" onClick={() => onReauth?.()}>
+              Sign in again
+            </button>
+          </section>
+        )}
         {access === "error" && (
-          <p role="alert">Could not check Pro access. Reopen Agent Mode to retry.</p>
+          <p role="alert">Could not check Pro access. <button className="btn-ghost" onClick={() => setAttempt(value => value + 1)}>Retry access check</button></p>
         )}
         {access === "locked" && (
           <section className="rounded-2xl border border-[var(--border)] p-6 space-y-3">
@@ -427,7 +587,9 @@ export default function AgentMode({ navigate }) {
                   <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
                     <h2 className="text-lg font-semibold">Google Connections</h2>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                      <span>Gmail (send scope only): {gmailConnected ? "Connected" : "Not connected"}</span>
+                      <span>
+                        Gmail (send scope): {gmailConnected ? (gmailEmail ? `Connected (${gmailEmail})` : "Connected") : "Not connected"}
+                      </span>
                       {gmailConnected ? (
                         <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("gmail")}>
                           Disconnect Gmail
@@ -450,6 +612,9 @@ export default function AgentMode({ navigate }) {
                         </button>
                       )}
                     </div>
+                    <p className="text-xs text-[var(--muted)]">
+                      Shared daily IST send quota: {dailyCap.used} / {dailyCap.limit} sent today
+                    </p>
                   </div>
                 </section>
 
@@ -598,10 +763,21 @@ export default function AgentMode({ navigate }) {
                           className="w-full rounded border border-[var(--border)] bg-transparent p-2"
                         />
                       </label>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2 items-center">
                         <button type="button" className="btn-ghost" disabled={busy || !resumeMeta} onClick={handleGenerateDraft}>
                           {resumeMeta ? "Generate draft from résumé" : "Upload résumé to enable AI drafting"}
                         </button>
+                        {templates.map((tpl) => (
+                          <button
+                            key={tpl._id}
+                            type="button"
+                            className="btn-ghost !py-1 !px-2 text-xs"
+                            disabled={busy}
+                            onClick={() => handleApplyTemplate(tpl)}
+                          >
+                            Apply: {tpl.name}
+                          </button>
+                        ))}
                       </div>
                       <label>
                         Subject{" "}
@@ -723,13 +899,40 @@ export default function AgentMode({ navigate }) {
                               </>
                             )}
                             {draft.status === "Approved" && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn-primary"
+                                  disabled={busy || !gmailConnected || !draft.recipientVerified}
+                                  onClick={() => handleSendDraft(draft._id)}
+                                >
+                                  {gmailConnected ? "Queue & send via Gmail" : "Connect Gmail to send"}
+                                </button>
+                                <input
+                                  type="datetime-local"
+                                  aria-label="Schedule time"
+                                  value={scheduleInputs[draft._id] || ""}
+                                  onChange={(e) => setScheduleInputs((prev) => ({ ...prev, [draft._id]: e.target.value }))}
+                                  className="rounded border border-[var(--border)] bg-transparent p-1.5 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  className="btn-ghost"
+                                  disabled={busy || !gmailConnected || !draft.recipientVerified}
+                                  onClick={() => handleScheduleDraft(draft._id)}
+                                >
+                                  Schedule send
+                                </button>
+                              </>
+                            )}
+                            {draft.status === "Sent" && (
                               <button
                                 type="button"
-                                className="btn-primary"
-                                disabled={busy || !gmailConnected || !draft.recipientVerified}
-                                onClick={() => handleSendDraft(draft._id)}
+                                className="btn-ghost"
+                                disabled={busy}
+                                onClick={() => handleCreateFollowUp(draft._id)}
                               >
-                                {gmailConnected ? "Queue & send via Gmail" : "Connect Gmail to send"}
+                                Create follow-up draft
                               </button>
                             )}
                           </div>
@@ -739,7 +942,12 @@ export default function AgentMode({ navigate }) {
 
                     {/* Sending queue */}
                     <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                      <h4 className="font-semibold">Durable sending queue</h4>
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="font-semibold">Durable sending queue</h4>
+                        <button type="button" className="btn-ghost !py-1 !px-2 text-xs" disabled={busy} onClick={handleProcessDueQueue}>
+                          Process due jobs
+                        </button>
+                      </div>
                       {!queue.length && <p className="text-xs text-[var(--muted)]">No queued or sent messages yet.</p>}
                       {queue.map((item) => (
                         <div key={item.id} className="rounded-xl border border-[var(--border)] p-3 text-xs space-y-1">
@@ -867,6 +1075,79 @@ export default function AgentMode({ navigate }) {
                       </a>
                     </p>
                   )}
+                </section>
+
+                {/* 5. Templates & Recipient Suppression */}
+                <section className="grid gap-4 md:grid-cols-2">
+                  <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
+                    <h2 className="text-lg font-semibold">Email Templates</h2>
+                    <form className="grid gap-2" onSubmit={handleSaveTemplate}>
+                      <input
+                        placeholder="Template name (e.g. Internship Intro)"
+                        required
+                        minLength={2}
+                        value={templateForm.name}
+                        onChange={(e) => setTemplateForm({ ...templateForm, name: e.target.value })}
+                        className="rounded border border-[var(--border)] bg-transparent p-2 text-xs"
+                      />
+                      <input
+                        placeholder="Subject (supports {{company}}, {{role}})"
+                        required
+                        value={templateForm.subject}
+                        onChange={(e) => setTemplateForm({ ...templateForm, subject: e.target.value })}
+                        className="rounded border border-[var(--border)] bg-transparent p-2 text-xs"
+                      />
+                      <textarea
+                        rows={3}
+                        placeholder="Body (supports {{company}}, {{role}}, {{recipientName}})"
+                        required
+                        value={templateForm.body}
+                        onChange={(e) => setTemplateForm({ ...templateForm, body: e.target.value })}
+                        className="rounded border border-[var(--border)] bg-transparent p-2 text-xs"
+                      />
+                      <button className="btn-ghost w-fit text-xs" disabled={busy}>
+                        Save template
+                      </button>
+                    </form>
+                    <div className="space-y-1 text-xs">
+                      {templates.map((t) => (
+                        <div key={t._id} className="flex items-center justify-between border border-[var(--border)] rounded px-2 py-1">
+                          <span>{t.name}</span>
+                          <button type="button" className="text-red-400" disabled={busy} onClick={() => handleDeleteTemplate(t._id)}>
+                            Delete
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
+                    <h2 className="text-lg font-semibold">Recipient Suppression List</h2>
+                    <form className="flex gap-2" onSubmit={handleAddSuppression}>
+                      <input
+                        type="email"
+                        placeholder="opt-out@company.com"
+                        required
+                        value={suppressionInput}
+                        onChange={(e) => setSuppressionInput(e.target.value)}
+                        className="flex-1 rounded border border-[var(--border)] bg-transparent p-2 text-xs"
+                      />
+                      <button className="btn-ghost text-xs" disabled={busy}>
+                        Suppress
+                      </button>
+                    </form>
+                    <div className="space-y-1 text-xs">
+                      {!suppressions.length && <p className="text-[var(--muted)]">No suppressed recipients.</p>}
+                      {suppressions.map((s) => (
+                        <div key={s.email} className="flex items-center justify-between border border-[var(--border)] rounded px-2 py-1">
+                          <span>{s.email}</span>
+                          <button type="button" className="text-red-400" disabled={busy} onClick={() => handleRemoveSuppression(s.email)}>
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </section>
               </>
             )}

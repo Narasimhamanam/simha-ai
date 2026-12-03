@@ -1,11 +1,12 @@
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional
-from database import get_users_collection, get_entitlements_collection
+from database import _get_db, get_users_collection, get_entitlements_collection
+from services.razorpay_access import active_razorpay_order
 
 PASS_DURATION_DAYS = 7
 
 
-async def get_user_entitlement(email: str) -> Dict[str, Any]:
+async def get_user_entitlement(email: str, *, uid: Optional[str] = None) -> Dict[str, Any]:
     """
     Evaluates and returns user's active entitlement.
     Automatically transitions expired passes to FREE without data loss.
@@ -33,6 +34,34 @@ async def get_user_entitlement(email: str) -> Dict[str, Any]:
 
     now = datetime.now(timezone.utc)
     user = await users_col.find_one({"email": email})
+
+    db = _get_db() if uid else None
+    if db is not None:
+        order = await active_razorpay_order(db.razorpay_orders, {"userId": uid})
+        if order:
+            expires = order["currentPeriodEnd"]
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            started = order.get("currentPeriodStart")
+            if started is not None and started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            return {
+                "plan": order.get("plan", "pro"),
+                "subscription_status": "ACTIVE",
+                "access_started_at": started.isoformat() if started else None,
+                "access_expires_at": expires.isoformat(),
+                "days_remaining": max(1, (expires - now + timedelta(days=1, microseconds=-1)).days),
+                "is_active": True,
+            }
+
+    # Older Razorpay code copied subscription data into profiles. Ignore
+    # those projections when there is no active order in the selected mode.
+    if user and user.get("plan") in {"monthly", "yearly", "pro"}:
+        return {
+            "plan": "FREE", "subscription_status": "INACTIVE",
+            "access_started_at": None, "access_expires_at": None,
+            "days_remaining": 0, "is_active": False,
+        }
 
     if not user:
         # Create default Free user record
@@ -91,6 +120,7 @@ async def get_user_entitlement(email: str) -> Dict[str, Any]:
                         "$set": {
                             "plan": "FREE",
                             "subscription_status": "EXPIRED",
+                            "is_pro": False,
                             "updated_at": now,
                         }
                     },

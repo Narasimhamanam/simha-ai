@@ -1,114 +1,60 @@
+import { useRef } from "react";
+import { Check, ArrowLeft, ShieldCheck, Lock, Sparkles, Calendar } from "lucide-react";
 import ProBilling from "../components/ProBilling";
-import { useState } from "react";
-import { Check, Zap, ArrowLeft, ShieldCheck, Lock, Sparkles, Loader2, Calendar } from "lucide-react";
-import API from "../services/api";
+import { formatInr, usePlans } from "../config/plans";
 
-export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade }) {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const isPassActive = usage?.is_premium || usage?.plan === "ASTRA_7_DAY" || usage?.plan === "SIMHA_7_DAY";
-
-  const handleCashfreeCheckout = async () => {
-    if (!user?.email) {
-      setError("Please sign in first to purchase the Simha 7-Day Pass.");
-      return;
-    }
-
-    setLoading(true);
-    setError("");
-
-    try {
-      // Direct post-checkout return URL to our verification page
-      const redirectUrl = `${window.location.origin}/payment/status`;
-      const response = await API.post("/api/payments/create", {
-        email: user.email,
-        redirect_url: redirectUrl,
-        customer_name: user.displayName || user.email.split("@")[0],
-      });
-
-      const { payment_link, checkout_url } = response.data;
-      const targetUrl = payment_link || checkout_url;
-
-      if (targetUrl) {
-        // Redirect browser directly to official hosted Cashfree checkout
-        window.location.href = targetUrl;
-      } else {
-        setError("Unable to retrieve Cashfree checkout link. Please try again.");
-      }
-    } catch (err) {
-      console.error("Cashfree checkout error:", err);
-      const detail = err?.response?.data?.detail;
-      setError(typeof detail === "string" ? detail : "Payment gateway initialization failed. Please retry.");
-    } finally {
-      setLoading(false);
-    }
-  };
+export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade, onSignIn }) {
+  const plans = usePlans();
+  const billingRef = useRef(null);
+  const monthly = plans.monthly;
+  const yearly = plans.yearly;
+  const isPassActive = usage?.is_premium || ["ASTRA_7_DAY", "SIMHA_7_DAY", "monthly", "yearly", "pro"].includes(usage?.plan);
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-y-auto bg-[var(--bg)] text-[var(--text)] px-4 sm:px-6 py-8">
       <div className="max-w-4xl mx-auto w-full">
-        
         {/* Back navigation */}
         <button
           onClick={onBack}
           className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--muted)] hover:text-[var(--text)] mb-6 transition"
         >
-          <ArrowLeft size={14} /> Back to workspace
+          <ArrowLeft size={14} /> {user ? "Back to workspace" : "Back to home"}
         </button>
 
-        <ProBilling user={user} onLegal={onLegal} onPaymentSuccess={onUpgrade} />
-        {/* Title */}
-        <div className="text-center max-w-xl mx-auto mb-10">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--primary-glow)] border border-[var(--border)] text-xs font-bold text-[var(--primary)] mb-3">
-            <Zap size={13} /> Official Cashfree Integration
-          </div>
-          <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight mb-2">
-            Upgrade to Simha 7-Day Pass
-          </h1>
-          <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
-            High-capacity AI intelligence for one full week. Single payment of ₹99. No recurring charges.
-          </p>
-        </div>
-
-        {/* Existing Active Pass Banner */}
+        {/* Active Pass Banner */}
         {isPassActive && (
-          <div className="mb-8 max-w-2xl mx-auto p-4 rounded-2xl bg-success/10 border border-success/30 flex items-center justify-between gap-4">
+          <div className="mb-6 max-w-2xl mx-auto p-4 rounded-2xl bg-success/10 border border-success/30 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-success/20 text-success flex items-center justify-center shrink-0">
                 <Calendar size={20} />
               </div>
               <div className="text-left">
-                <p className="text-xs font-bold text-success">Simha Pass Active</p>
+                <p className="text-xs font-bold text-success">Simha Pro Active</p>
                 <p className="text-[11px] text-[var(--text)]">
-                  You currently have {usage?.days_remaining || 7} days remaining. Any additional pass safely stacks onto your current expiry.
+                  Agent Mode, higher daily usage, and priority workspace features are unlocked.
                 </p>
               </div>
             </div>
-            <button
-              onClick={onBack}
-              className="btn-ghost !py-1.5 !px-3 text-xs shrink-0"
-            >
+            <button onClick={onBack} className="btn-ghost !py-1.5 !px-3 text-xs shrink-0">
               Back to Chat
             </button>
           </div>
         )}
 
-        {error && (
-          <div className="mb-6 max-w-md mx-auto p-3.5 rounded-xl text-xs bg-error/10 border border-error/25 text-error text-center font-medium">
-            {error}
-          </div>
-        )}
+        {/* Razorpay Checkout & Billing */}
+        <div ref={billingRef}>
+          <ProBilling user={user} onLegal={onLegal} onPaymentSuccess={onUpgrade} />
+          {!user && <button onClick={onSignIn} className="btn-simha mt-3">Sign in to view billing</button>}
+        </div>
 
-        {/* Plans Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-3xl mx-auto">
-          
-          {/* Free Tier */}
+        {/* Plan Comparison */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-3xl mx-auto mt-8">
           <div className="glass-panel p-6 sm:p-8 flex flex-col justify-between border-[var(--border)]">
             <div>
               <div className="flex items-center justify-between mb-4">
                 <h2 className="text-lg font-bold text-[var(--text)]">Simha Free</h2>
                 <span className="text-xs px-2.5 py-0.5 rounded-full border border-[var(--border)] text-[var(--muted)]">
-                  Active by Default
+                  Default
                 </span>
               </div>
               <div className="flex items-baseline gap-1 mb-6">
@@ -126,83 +72,43 @@ export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade })
                 </li>
                 <li className="flex items-center gap-2.5">
                   <Check size={14} className="text-[var(--primary)] shrink-0" />
-                  <span>Simha Chat, Code & Study access</span>
-                </li>
-                <li className="flex items-center gap-2.5">
-                  <Check size={14} className="text-[var(--primary)] shrink-0" />
-                  <span>Standard model response queue</span>
+                  <span>Simha Chat, Code &amp; Study access</span>
                 </li>
               </ul>
             </div>
-            <button
-              onClick={onBack}
-              className="btn-ghost w-full !py-2.5 text-xs font-semibold"
-            >
+            <button onClick={onBack} className="btn-ghost w-full !py-2.5 text-xs font-semibold">
               Continue with Free
             </button>
           </div>
 
-          {/* 7-Day Pass Card */}
-          <div className="glass-panel p-6 sm:p-8 flex flex-col justify-between border-[var(--primary)] relative shadow-2xl shadow-[var(--primary-glow)]">
-            <div className="absolute -top-3 right-6 px-3 py-1 rounded-full bg-gradient-to-r from-[var(--primary)] to-[var(--accent)] text-[10px] font-black text-[var(--bg)] uppercase tracking-wider">
-              Popular Choice
-            </div>
-
+          <div className="glass-panel p-6 sm:p-8 flex flex-col justify-between border-[var(--primary)]">
             <div>
               <div className="flex items-center justify-between mb-4">
-                <h2 className="text-lg font-bold text-[var(--text)]">Simha 7-Day Pass</h2>
+                <h2 className="text-lg font-bold text-[var(--text)]">Simha Pro</h2>
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-[var(--primary-glow)] text-[var(--primary)] font-bold">
-                  7 Days
+                  Razorpay Checkout
                 </span>
               </div>
-              <div className="flex items-baseline gap-1 mb-6">
-                <span className="text-3xl font-black text-simha-gradient">₹99</span>
-                <span className="text-xs text-[var(--muted)]">/ one-time payment</span>
-              </div>
+              <p className="text-xs text-[var(--muted)] mb-6">
+                Choose {monthly.name} ({formatInr(monthly.amount)} / {monthly.days} days) or {yearly.name} ({formatInr(yearly.amount)} / {yearly.days} days) in the billing panel above.
+              </p>
               <ul className="space-y-3 text-xs text-[var(--text)] mb-8">
                 <li className="flex items-center gap-2.5 font-semibold text-[var(--text)]">
                   <Check size={14} className="text-[var(--primary)] shrink-0" />
-                  <span>Higher AI usage (100 messages/day)</span>
+                  <span>Full Agent Mode workspace (résumé, company discovery, Gmail queue, Calendar)</span>
                 </li>
                 <li className="flex items-center gap-2.5">
                   <Check size={14} className="text-[var(--primary)] shrink-0" />
-                  <span>Simha premium features (Email & Calendar)</span>
+                  <span>100 messages/day &amp; 20 document uploads/day</span>
                 </li>
                 <li className="flex items-center gap-2.5">
                   <Check size={14} className="text-[var(--primary)] shrink-0" />
-                  <span>Documents (20 PDF uploads + Vector RAG)</span>
-                </li>
-                <li className="flex items-center gap-2.5">
-                  <Check size={14} className="text-[var(--primary)] shrink-0" />
-                  <span>Coding agent with automated debugging</span>
-                </li>
-                <li className="flex items-center gap-2.5">
-                  <Check size={14} className="text-[var(--primary)] shrink-0" />
-                  <span>Study agent with structured curricula</span>
-                </li>
-                <li className="flex items-center gap-2.5">
-                  <Check size={14} className="text-[var(--primary)] shrink-0" />
-                  <span>Vision (Image analysis & OCR)</span>
+                  <span>Email &amp; Calendar AI drafting tools</span>
                 </li>
               </ul>
             </div>
-
-            <button
-              onClick={handleCashfreeCheckout}
-              disabled={loading}
-              className="btn-simha w-full !py-3 text-xs font-bold flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {loading ? (
-                <>
-                  <Loader2 size={14} className="animate-spin" />
-                  <span>Creating secure payment...</span>
-                </>
-              ) : (
-                <>
-                  <Lock size={13} />
-                  <span>{isPassActive ? "Extend 7-Day Pass — ₹99" : "Get 7-Day Pass — ₹99"}</span>
-                </>
-              )}
+            <button onClick={() => user ? billingRef.current?.scrollIntoView({ behavior: "smooth" }) : onSignIn?.()} className="btn-simha w-full !py-2.5 text-xs font-bold">
+              {user ? "Select Plan Above" : "Sign in to choose Pro"}
             </button>
           </div>
         </div>
@@ -211,15 +117,15 @@ export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade })
         <div className="mt-10 max-w-xl mx-auto flex flex-wrap items-center justify-center gap-6 text-[11px] text-[var(--muted)]">
           <div className="flex items-center gap-1.5">
             <ShieldCheck size={14} className="text-[var(--primary)]" />
-            <span>Official Cashfree Payments</span>
+            <span>Official Razorpay Payments</span>
           </div>
           <div className="flex items-center gap-1.5">
             <Lock size={14} className="text-[var(--primary)]" />
-            <span>256-Bit SSL Encryption</span>
+            <span>HMAC-SHA256 Verified Activation</span>
           </div>
           <div className="flex items-center gap-1.5">
             <Sparkles size={14} className="text-[var(--primary)]" />
-            <span>Instant Server-Verified Activation</span>
+            <span>Instant Server-Verified Entitlement</span>
           </div>
         </div>
       </div>

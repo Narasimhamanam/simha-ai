@@ -1,5 +1,5 @@
 import AgentMode from "./AgentMode";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
 import ChatArea from "../components/ChatArea";
@@ -32,6 +32,8 @@ import API from "../services/api";
 import { startKeepAlive, stopKeepAlive } from "../services/keepAlive";
 import { AlertCircle, Sparkles } from "lucide-react";
 
+import { PAGE_PATHS, resolvePageFromLocation } from "../services/workspaceRoutes";
+
 export default function Home() {
   const { theme } = useTheme();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -51,19 +53,29 @@ export default function Home() {
   const [aiStatus, setAiStatus] = useState("checking"); // "ready" | "warming_up" | "degraded" | "checking"
   const [backendMessage, setBackendMessage] = useState("");
 
-  // Determine initial page based on URL
-  const isPaymentRedirect =
-    window.location.pathname.includes("/payment/status") ||
-    window.location.pathname.includes("/payment/success") ||
-    window.location.search.includes("order_id") ||
-    window.location.search.includes("link_id");
-  const isOAuthRedirect =
-    window.location.search.includes("oauth=gmail") ||
-    window.location.search.includes("oauth=calendar");
-  const initialPage = isPaymentRedirect ? "payment_status" : isOAuthRedirect ? "agent" : "chat";
-
-  const [currentPage, setCurrentPage] = useState(initialPage);
+  // Determine initial page based on URL and sync history
+  const [currentPage, setCurrentPageState] = useState(() => resolvePageFromLocation(window.location));
   const [legalTab, setLegalTab] = useState("terms");
+
+  const setCurrentPage = useCallback((page, { replace = false } = {}) => {
+    const targetPage = Object.hasOwn(PAGE_PATHS, page) ? page : "chat";
+    setCurrentPageState(targetPage);
+    const targetPath = PAGE_PATHS[targetPage];
+    const currentPath = window.location.pathname.replace(/\/+$/, "") || "/";
+    if (currentPath !== targetPath || window.location.search) {
+      const nextUrl = targetPath;
+      if (replace) window.history.replaceState({ page: targetPage }, "", nextUrl);
+      else window.history.pushState({ page: targetPage }, "", nextUrl);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentPageState(resolvePageFromLocation(window.location));
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   const initialWorkspaceId = "workspace-default";
   const [chats, setChats] = useState([
@@ -82,9 +94,8 @@ export default function Home() {
     is_premium: false,
   });
 
-  const isPro = usage.is_premium || usage.plan === "ASTRA_7_DAY" || usage.plan === "SIMHA_7_DAY";
+  const isPro = usage.is_premium || ["ASTRA_7_DAY", "SIMHA_7_DAY", "monthly", "yearly", "pro"].includes(usage.plan);
   const daysRemaining = usage.days_remaining || 0;
-  const pendingPageRef = useRef(null);
 
   const fetchUsage = useCallback(async (email) => {
     if (!email) return;
@@ -198,6 +209,12 @@ export default function Home() {
     if (isDevGuest) return;
 
     const unsub = onAuthStateChanged(auth, async (u) => {
+      if (u && !u.emailVerified) {
+        setUser(null);
+        setProfile(null);
+        setAuthLoading(false);
+        return;
+      }
       if (u) {
         setUser(u);
         setAuthLoading(false);
@@ -211,11 +228,6 @@ export default function Home() {
           is_admin: false,
         });
 
-        if (pendingPageRef.current) {
-          setCurrentPage(pendingPageRef.current);
-          pendingPageRef.current = null;
-        }
-
         // Establish backend session with Firebase ID token (non-blocking)
         try {
           API.post("/api/auth/session", {
@@ -223,7 +235,7 @@ export default function Home() {
             avatar: u.photoURL,
           })
             .then((res) => {
-              if (res.data?.user) {
+              if (auth.currentUser?.uid === u.uid && res.data?.user) {
                 setProfile((prev) => ({
                   ...prev,
                   ...res.data.user,
@@ -283,7 +295,6 @@ export default function Home() {
     const { user } = await createUserWithEmailAndPassword(auth, email.trim(), password);
     await sendEmailVerification(user);
     await signOut(auth);
-    window.alert("Check your inbox to verify your email, then sign in.");
   };
 
   const handlePasswordReset = async (email) => {
@@ -321,23 +332,31 @@ export default function Home() {
         </div>
       );
     }
+    const openSignIn = () => {
+      setAuthModalMode("login");
+      setShowAuthModal(true);
+    };
     return (
       <>
-        <LandingPage
-          onStartFree={() => {
-            setAuthModalMode("login");
-            setShowAuthModal(true);
-          }}
-          onGetPass={() => {
-            pendingPageRef.current = "pricing";
-            setAuthModalMode("login");
-            setShowAuthModal(true);
-          }}
-          onOpenLegal={(tab) => {
-            setLegalTab(tab);
-            setCurrentPage("legal");
-          }}
-        />
+        {currentPage === "pricing" ? (
+          <PricingPage
+            onBack={() => setCurrentPage("chat")}
+            onLegal={(tab) => { setLegalTab(tab); setCurrentPage("legal"); }}
+            onSignIn={openSignIn}
+          />
+        ) : currentPage === "payment_status" ? (
+          <main className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[var(--bg)] text-[var(--text)] p-6 text-center">
+            <h1 className="text-xl font-bold">Check your payment status</h1>
+            <p>Sign in with the account you used for this payment.</p>
+            <button className="btn-simha" onClick={openSignIn}>Sign in to continue</button>
+          </main>
+        ) : (
+          <LandingPage
+            onStartFree={openSignIn}
+            onGetPass={() => setCurrentPage("pricing")}
+            onOpenLegal={(tab) => { setLegalTab(tab); setCurrentPage("legal"); }}
+          />
+        )}
         {showAuthModal && (
           <AuthModal
             mode={authModalMode}
@@ -425,7 +444,16 @@ export default function Home() {
 
         {/* Dynamic Page Views */}
         {currentPage === "chat" && <button className="btn-ghost self-end mr-4" onClick={() => setCurrentPage("agent")}>Agent Mode</button>}
-        {currentPage === "agent" && <AgentMode navigate={setCurrentPage} />}
+        {currentPage === "agent" && (
+          <AgentMode
+            navigate={setCurrentPage}
+            onReauth={() => {
+              signOut(auth).catch((error) => console.warn("[Auth] Sign-out failed:", error?.code));
+              setAuthModalMode("login");
+              setShowAuthModal(true);
+            }}
+          />
+        )}
         {currentPage === "chat" && (
           <ChatArea
             theme={theme}
@@ -449,7 +477,6 @@ export default function Home() {
             user={user}
             usage={usage}
             onBack={() => setCurrentPage("chat")}
-            onStartFree={() => setCurrentPage("chat")}
             onUpgrade={() => fetchUsage(user?.email)}
           />
         )}

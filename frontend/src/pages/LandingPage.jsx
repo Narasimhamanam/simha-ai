@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import SimhaCanvas3D from "../components/3d/SimhaCanvas3D";
 import SimhaLogo from "../components/SimhaLogo";
+import { formatInr, usePlans } from "../config/plans";
 
 const CAPABILITIES = [
   {
@@ -84,7 +85,7 @@ const CAPABILITIES = [
   },
 ];
 
-const FAQS = [
+const getFaqs = (monthly, yearly) => [
   {
     q: "What is Simha AI?",
     a: "Simha AI is an intelligent, high-performance multi-agent AI workspace and productivity suite designed for students, software engineers, researchers, and knowledge professionals. It features dynamic routing across specialized domain agents for code, study, document vector analysis, and daily execution.",
@@ -94,21 +95,25 @@ const FAQS = [
     a: "No. Simha AI is an independent software application. It is not affiliated with, sponsored by, or endorsed by OpenAI, Google, or Anthropic. We use licensed commercial foundation models through high-speed server inference infrastructure.",
   },
   {
-    q: "How does the Simha 7-Day Pass work?",
-    a: "The Simha 7-Day Pass gives you 7 continuous days of premium access for just ₹99. You receive 100 daily messages, up to 20 document uploads, and access to all specialized Simha agents. It never auto-renews without your consent.",
+    q: "How do Simha Pro plans work?",
+    a: `Simha Pro offers fixed-duration access without auto-renewal: ${monthly.name} (${formatInr(monthly.amount)} for ${monthly.days} days) and ${yearly.name} (${formatInr(yearly.amount)} for ${yearly.days} days). You get 100 daily messages, up to 20 document uploads, and full Agent Mode access.`,
   },
   {
-    q: "What happens after the 7 days expire?",
-    a: "Your account automatically transitions back to the Free plan. We never delete your chats, documents, or profile data. You can renew your 7-Day Pass anytime with one tap.",
+    q: "What happens when my Pro pass expires?",
+    a: "Your account automatically transitions back to the Free plan. We never delete your chats, documents, or profile data. You can renew monthly or yearly whenever you choose.",
   },
   {
     q: "Which payment methods are supported?",
-    a: "We support instant, secure payments via Cashfree Payments Gateway, including UPI (GPay, PhonePe, Paytm, BHIM), credit/debit cards, and net banking.",
+    a: "We support instant, server-verified payments via Razorpay Checkout, including UPI, cards, and net banking.",
   },
 ];
 
 export default function LandingPage({ onStartFree, onGetPass, onOpenLegal }) {
   const [openFaq, setOpenFaq] = useState(null);
+  const plans = usePlans();
+  const monthly = plans.monthly;
+  const yearly = plans.yearly;
+  const FAQS = getFaqs(monthly, yearly);
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg)] text-[var(--text)] selection:bg-[rgb(var(--primary-rgb)/0.2)] selection:text-[var(--primary)] overflow-x-hidden">
@@ -123,7 +128,7 @@ export default function LandingPage({ onStartFree, onGetPass, onOpenLegal }) {
               onClick={onGetPass}
               className="text-xs font-semibold px-3 py-1.5 rounded-lg text-[var(--text)] hover:text-[var(--text)] transition"
             >
-              Pricing (₹99)
+              Pricing ({formatInr(monthly.amount)})
             </button>
             <button
               onClick={onStartFree}
@@ -171,7 +176,7 @@ export default function LandingPage({ onStartFree, onGetPass, onOpenLegal }) {
               className="w-full sm:w-auto px-6 py-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] text-xs font-semibold text-[var(--text)] flex items-center justify-center gap-2 transition"
             >
               <Zap size={14} className="text-[var(--primary)]" />
-              <span>Get 7-Day Pass — ₹99</span>
+              <span>Upgrade to {monthly.name} — {formatInr(monthly.amount)}</span>
             </button>
           </div>
 
@@ -295,43 +300,42 @@ export default function LandingPage({ onStartFree, onGetPass, onOpenLegal }) {
               </button>
             </div>
 
-            {/* Simha 7-Day Pass */}
+            {/* Simha Pro (Monthly & Yearly) */}
             <div className="glass-panel p-8 flex flex-col justify-between border-[var(--primary)] relative shadow-xl shadow-[var(--primary-glow)]">
               <div className="absolute -top-3 right-6 px-3 py-1 rounded-full bg-gradient-to-r from-[var(--primary)] to-[var(--accent)] text-[10px] font-black text-[var(--bg)] uppercase tracking-wider">
-                Most Popular
+                Simha Pro
               </div>
 
               <div>
                 <div className="flex items-center justify-between mb-4">
-                  <h3 className="text-lg font-bold text-[var(--text)]">Simha 7-Day Pass</h3>
+                  <h3 className="text-lg font-bold text-[var(--text)]">{monthly.name}</h3>
                   <span className="text-xs px-2.5 py-1 rounded-full bg-[var(--primary-glow)] text-[var(--primary)] font-bold">
-                    7 Days Access
+                    {monthly.days} Days Access
                   </span>
                 </div>
-                <div className="flex items-baseline gap-1 mb-6">
-                  <span className="text-4xl font-black text-simha-gradient">₹99</span>
-                  <span className="text-xs text-[var(--muted)]">/ one-time</span>
+                <div className="flex items-baseline gap-1 mb-2">
+                  <span className="text-4xl font-black text-simha-gradient">{formatInr(monthly.amount)}</span>
+                  <span className="text-xs text-[var(--muted)]">/ {monthly.days} days</span>
                 </div>
+                <p className="text-xs text-[var(--muted)] mb-6">
+                  Or save with {yearly.name}: {formatInr(yearly.amount)} / {yearly.days} days
+                </p>
                 <ul className="space-y-3 text-xs text-[var(--text)] mb-8">
                   <li className="flex items-center gap-2.5">
                     <Check size={14} className="text-[var(--primary)] shrink-0" />
-                    <span className="font-semibold text-[var(--text)]">100 daily AI messages</span>
+                    <span className="font-semibold text-[var(--text)]">Agent Mode (résumé, outreach queue, Calendar)</span>
                   </li>
                   <li className="flex items-center gap-2.5">
                     <Check size={14} className="text-[var(--primary)] shrink-0" />
-                    <span>20 PDF uploads with deep vector RAG</span>
+                    <span>100 daily AI messages &amp; 20 document uploads/day</span>
                   </li>
                   <li className="flex items-center gap-2.5">
                     <Check size={14} className="text-[var(--primary)] shrink-0" />
-                    <span>Simha Vision (Image OCR & analysis)</span>
+                    <span>URL Research, Email Composer &amp; AI Scheduler</span>
                   </li>
                   <li className="flex items-center gap-2.5">
                     <Check size={14} className="text-[var(--primary)] shrink-0" />
-                    <span>Simha Research & Executive Productivity</span>
-                  </li>
-                  <li className="flex items-center gap-2.5">
-                    <Check size={14} className="text-[var(--primary)] shrink-0" />
-                    <span>Priority model throughput</span>
+                    <span>Razorpay Checkout (UPI, Cards, Netbanking)</span>
                   </li>
                 </ul>
               </div>
@@ -340,7 +344,7 @@ export default function LandingPage({ onStartFree, onGetPass, onOpenLegal }) {
                 onClick={onGetPass}
                 className="btn-simha w-full !py-3 text-xs font-bold"
               >
-                Get 7-Day Pass — ₹99
+                Choose Simha Pro — From {formatInr(monthly.amount)}
               </button>
             </div>
           </div>

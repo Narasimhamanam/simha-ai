@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { ArrowLeft, Shield, FileText, RefreshCw, AlertTriangle } from "lucide-react";
+import { formatInr, usePlans } from "../config/plans";
 
 export default function LegalPages({ initialTab = "terms", onBack }) {
   const [tab, setTab] = useState(initialTab);
+  const plans = usePlans();
 
   const tabs = [
     { id: "terms", label: "Terms of Service", icon: FileText },
@@ -60,9 +62,9 @@ export default function LegalPages({ initialTab = "terms", onBack }) {
               <p className="mb-3">
                 Simha AI is an independent multi-agent software platform. Simha AI is not affiliated with, sponsored by, or endorsed by OpenAI, Google, Anthropic, or any other foundation model research lab.
               </p>
-              <h2 className="text-sm font-bold text-[var(--text)] mt-4 mb-2">3. Subscription & Passes</h2>
+              <h2 className="text-sm font-bold text-[var(--text)] mt-4 mb-2">3. Subscription & Plans</h2>
               <p className="mb-3">
-                The Simha 7-Day Pass is provided on an as-available basis for ₹99 for a period of 7 calendar days. At the end of the pass duration, account privileges revert to the Free plan unless manually renewed by the user.
+                Simha Pro is offered as fixed-duration plans ({plans.monthly.name} at {formatInr(plans.monthly.amount)} for {plans.monthly.days} days, and {plans.yearly.name} at {formatInr(plans.yearly.amount)} for {plans.yearly.days} days). At the end of the plan duration, account privileges revert to the Free plan unless renewed by the user.
               </p>
             </div>
           )}
@@ -79,7 +81,7 @@ export default function LegalPages({ initialTab = "terms", onBack }) {
               </p>
               <h2 className="text-sm font-bold text-[var(--text)] mt-4 mb-2">2. Payment Data Security</h2>
               <p className="mb-3">
-                All financial payments are handled exclusively through Cashfree Payments Gateway. Simha AI never stores, processes, or transmits sensitive payment information (such as credit/debit card numbers, CVV, or UPI PINs).
+                All financial payments are handled exclusively through Razorpay. Simha AI never stores, processes, or transmits sensitive payment information (such as credit/debit card numbers, CVV, or UPI PINs).
               </p>
               <h2 className="text-sm font-bold text-[var(--text)] mt-4 mb-2">3. Data Isolation</h2>
               <p className="mb-3">
@@ -92,15 +94,15 @@ export default function LegalPages({ initialTab = "terms", onBack }) {
             <div>
               <h1 className="text-xl font-extrabold text-[var(--text)] mb-4">Refund & Cancellation Policy</h1>
               <p className="mb-3">
-                We strive for total customer satisfaction with the Simha 7-Day Pass (₹99).
+                We strive for total customer satisfaction with Simha Pro ({plans.monthly.name} {formatInr(plans.monthly.amount)} / {plans.monthly.days} days; {plans.yearly.name} {formatInr(plans.yearly.amount)} / {plans.yearly.days} days).
               </p>
               <h2 className="text-sm font-bold text-[var(--text)] mt-4 mb-2">1. Non-Recurring Nature</h2>
               <p className="mb-3">
-                The Simha 7-Day Pass is a one-time fixed purchase, not an automatic recurring charge. There are no recurring cancellation requirements because we never bill you automatically without explicit order confirmation.
+                Simha Pro passes are one-time fixed-duration purchases, not automatic recurring subscriptions. There are no automatic renewals unless you explicitly start a new checkout.
               </p>
               <h2 className="text-sm font-bold text-[var(--text)] mt-4 mb-2">2. Refund Eligibility</h2>
               <p className="mb-3">
-                If your payment was debited via Cashfree Payments but technical gateway errors prevented entitlement activation within 24 hours, you are entitled to an immediate resolution or a full refund upon verification by our support team.
+                If your payment was debited via Razorpay but a gateway error prevented entitlement activation within 24 hours, you are entitled to an immediate resolution or a full refund upon verification by our support team.
               </p>
             </div>
           )}

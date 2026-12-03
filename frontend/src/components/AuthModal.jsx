@@ -58,11 +58,13 @@ export default function AuthModal({
     try {
       if (isSignup) {
         await onEmailSignup(email.trim(), password);
+        setSuccess("Account created. Check your inbox to verify your email, then sign in.");
+        setMode("login");
       } else {
         await onEmailLogin(email.trim(), password);
       }
     } catch (err) {
-      setError(friendlyError(err.code || err.message));
+      setError(friendlyError(err.code, undefined, err.message));
     } finally { setLoading(false); }
   };
 
@@ -212,7 +214,7 @@ export default function AuthModal({
   );
 }
 
-function friendlyError(code, provider) {
+function friendlyError(code, provider, fallbackMessage) {
   const map = {
     "auth/user-not-found": "No account found with this email.",
     "auth/wrong-password": "Incorrect password. Try again or reset it.",
@@ -222,10 +224,13 @@ function friendlyError(code, provider) {
     "auth/popup-closed-by-user": `${provider || "Login"} window was closed before completing.`,
     "auth/popup-blocked": "Sign-in popup was blocked by your browser. Please allow popups for this site and try again.",
     "auth/unauthorized-domain": "This domain is not authorized for Google sign-in in Firebase. Add this hostname to Firebase Console > Authentication > Settings > Authorized Domains.",
+    "auth/operation-not-allowed": `${provider || "This"} sign-in method is not enabled in Firebase Authentication.`,
     "auth/account-exists-with-different-credential": "An account already exists with a different sign-in method.",
     "auth/network-request-failed": "Network error connecting to authentication service. Check your connection.",
     "auth/too-many-requests": "Too many attempts. Please wait a few moments before trying again.",
     "auth/invalid-credential": "Invalid email or password. Please verify and try again.",
   };
-  return map[code] || "Authentication failed. Please try again.";
+  if (code && map[code]) return map[code];
+  if (!code && fallbackMessage) return fallbackMessage;
+  return code ? `Authentication failed (${code}). Please try again.` : "Authentication failed. Please try again.";
 }

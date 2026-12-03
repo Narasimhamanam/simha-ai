@@ -49,6 +49,12 @@ API.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    // A timed-out write may have succeeded on the server. Never repeat it
+    // automatically (orders, email, calendar events, and workspace changes).
+    if (!["get", "head", "options"].includes(config.method?.toLowerCase())) {
+      return Promise.reject(error);
+    }
+
     // Skip retry for client-side errors (4xx) or if already retried twice
     if (error.response?.status < 500 && error.response?.status !== undefined) {
       return Promise.reject(error);
