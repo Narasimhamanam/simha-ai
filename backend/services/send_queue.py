@@ -14,6 +14,7 @@ across outreach immediate sends and scheduled automation jobs.
 Uncertain provider outcomes (timeouts, network errors, 5xx) transition
 to 'review' rather than auto-retrying so retries cannot send duplicates.
 """
+import hashlib
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -136,8 +137,10 @@ async def enqueue(
             raise HTTPException(429, f"Send limit reached ({MAX_SENDS_PER_HOUR}/hour). Wait and retry.")
 
     initial_status = "scheduled" if scheduled_for is not None else "queued"
+    # A stable primary key protects concurrent calls even on existing databases.
+    item_id = hashlib.sha256(f"{uid}:{key}".encode()).hexdigest() if idempotency_key else uuid4().hex
     item = {
-        "_id": uuid4().hex,
+        "_id": item_id,
         "userId": uid,
         "draftId": draft_id,
         "campaignId": campaign_id,
@@ -156,7 +159,13 @@ async def enqueue(
         "createdAt": now,
         "updatedAt": now,
     }
-    await col.insert_one(item)
+    try:
+        await col.insert_one(item)
+    except DuplicateKeyError:
+        previous = await col.find_one({"_id": item_id, "userId": uid})
+        if not previous:
+            raise
+        return {"id": item_id, "status": previous["status"], "duplicate": True}
     return {"id": item["_id"], "status": initial_status, "duplicate": False}
 
 
@@ -187,7 +196,23 @@ async def _deliver_claimed(item: dict, send_fn) -> dict:
         return {"id": item_id, "status": "failed", "error": str(exc.detail)}
 
     try:
-        result = await send_fn(item["recipient"], item["subject"], item["body"])
+        metadata = item.get("metadata") or {}
+        if metadata.get("resumeVersion"):
+            from services.gmail_oauth import send_email
+            from services.resume import get_resume_attachment
+            draft = await _db_or_503().agent_drafts.find_one({
+                "_id": item["draftId"], "userId": uid, "status": "Approved",
+                "revision": metadata["revision"], "recipientVerified": True,
+                "approvedRecipient": item["recipient"], "approvedSubject": item["subject"],
+                "approvedBody": item["body"], "resumeVersion": metadata["resumeVersion"],
+            })
+            if not draft:
+                raise HTTPException(409, "The reviewed draft changed. No message was sent.")
+            attachment = await get_resume_attachment(uid, metadata["resumeVersion"])
+            result = await send_email(uid, item["recipient"], item["subject"], item["body"],
+                                      attachment=attachment, expected_sender=metadata["senderEmail"])
+        else:
+            result = await send_fn(item["recipient"], item["subject"], item["body"])
         done_at = datetime.now(timezone.utc)
         await col.update_one(
             {"_id": item_id},

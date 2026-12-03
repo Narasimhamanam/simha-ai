@@ -71,3 +71,18 @@ def test_no_matches_and_outage_are_distinct(monkeypatch):
     unavailable = asyncio.run(discovery.search_companies("Developer", ["Guntur"]))
     assert unavailable["companies"] == []
     assert "temporarily unavailable" in unavailable["message"]
+
+
+@pytest.mark.parametrize("markup,expected", [
+    ("<p>To apply, send your résumé to <a href='mailto:hiring@stripe.com'>Hiring team</a>.</p>", "hiring@stripe.com"),
+    ("<p>Email your resume to careers@stripe.com.</p>", "careers@stripe.com"),
+    ("<p>For accommodations, email your resume to accessibility@stripe.com.</p>", None),
+    ("<p>For accommodations, send your resume to recruiting@stripe.com.</p>", None),
+    ("<p>Apply through our portal.</p><p>Contact us: jobs@stripe.com</p>", None),
+    ("<p>Apply by email: recruiting@stripe.com.evil.test</p>", None),
+    ("<p>Send your resume to two options: jobs@stripe.com or hr@stripe.com.</p>", None),
+    ("<p>Do not send your resume to jobs@stripe.com.</p>", None),
+])
+def test_never_guess_published_application_address(markup, expected):
+    contact = discovery.published_application_contact("Stripe", markup, "https://stripe.com/jobs/sample")
+    assert (contact["email"] if contact else None) == expected

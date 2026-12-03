@@ -142,7 +142,8 @@ async def _get_access_token(uid: str) -> str:
             "grant_type": "refresh_token",
         })
     if resp.status_code != 200:
-        raise HTTPException(502, "Failed to refresh Calendar token. Reconnect Google Calendar.")
+        from services.gmail_oauth import handle_refresh_error
+        await handle_refresh_error(resp, col, uid, doc, "Google Calendar")
     return resp.json()["access_token"]
 
 

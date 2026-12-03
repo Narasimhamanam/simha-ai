@@ -145,3 +145,84 @@ def test_template_and_suppression_lists_and_deletion_are_owner_scoped(api):
     assert client.delete(suppression_path).json() == {"deleted": True}
     assert client.get(templates).json() == []
     assert client.get(suppressions).json() == []
+
+
+def test_reviewed_discovery_batch_binds_sender_attachment_and_revision(api, monkeypatch):
+    from email import policy
+    from email.parser import BytesParser
+    import base64
+    from services.gmail_oauth import encode_email
+
+    client, db, identity = api
+    monkeypatch.setenv("SECRET_KEY", "test-only-attachment-key")
+    raw = b"Sample applicant: Python, React and a university scheduling project."
+    client.post("/api/agent/consent")
+    campaign = client.post("/api/agent/campaigns", json={
+        "goal": "Job", "role": "Software Developer", "locations": ["Guntur", "Pune"], "stipend": "Any",
+    }).json()
+    base = f"/api/agent/campaigns/{campaign['_id']}"
+    db.gmail_oauth.docs.append({"_id": "tokens:qa-user", "email": "sender@example.test", "refreshToken": "mock"})
+    resume = client.post("/api/agent/resume", files={"file": ("resume.txt", raw, "text/plain")}).json()
+    assert resume["attachmentVersion"]
+    assert "encryptedAttachment" not in resume
+    assert db.agent_resumes.docs[0]["encryptedAttachment"] != raw
+    listings = [
+        dict(name="Example Software", url="https://example.test/first", title="Software Developer", contacts=[
+            {"email": "careers@example.test", "source": "https://example.test/careers"}]),
+        dict(name="Other Tech", url="https://example.test/second", title="Software Engineer", contacts=[
+            {"email": "hiring@example.test", "source": "https://example.test/hiring"}]),
+        dict(name="Form Only", url="https://example.test/third", title="Software Engineer", contacts=[]),
+    ]
+    monkeypatch.setattr("services.company_discovery.search_companies", AsyncMock(return_value={"companies": listings}))
+    monkeypatch.setattr("services.draft_generator.generate_outreach_draft", Mock(return_value={
+        "subject": "For the engineering team", "body": "Hello, here is my interest in your listed role.",
+    }))
+    sender = AsyncMock(return_value={"messageId": "QA_ONLY"})
+    monkeypatch.setattr("services.gmail_oauth.send_email", sender)
+
+    assert client.post(f"{base}/discovery-drafts", json={"url": "https://unrelated.test"}).status_code == 409
+    assert client.post(f"{base}/discovery-drafts", json={"url": listings[2]["url"]}).status_code == 422
+    assert client.post(f"{base}/discovery-drafts", json={"url": listings[0]["url"], "recipient": "fake@example.test"}).status_code == 422
+    drafts = [client.post(f"{base}/discovery-drafts", json={"url": item["url"]}).json() for item in listings[:2]]
+    sender.assert_not_called()
+    body = {"drafts": [{"id": item["_id"], "revision": item["revision"]} for item in drafts],
+            "resumeVersion": resume["attachmentVersion"], "senderEmail": "sender@example.test"}
+    assert client.post(f"{base}/send-batch", json={**body, "senderEmail": "wrong@example.test"}).status_code == 409
+    assert client.post(f"{base}/send-batch", json={**body, "resumeVersion": "a" * 32}).status_code == 409
+    assert client.post(f"{base}/send-batch", json={**body, "drafts": [dict(body["drafts"][0], revision=7)]}).status_code == 409
+    identity["uid"] = "second-user"
+    assert client.post(f"{base}/send-batch", json=body).status_code == 404
+    identity["uid"] = "qa-user"
+    sender.assert_not_called()
+    response = client.post(f"{base}/send-batch", json=body)
+    assert response.status_code == 200, response.text
+    assert [item["status"] for item in response.json()["results"]] == ["sent", "sent"]
+    assert client.post(f"{base}/send-batch", json=body).status_code == 409
+    assert sender.await_count == 2
+    for call, draft in zip(sender.await_args_list, drafts):
+        uid, recipient, subject, content = call.args
+        assert uid == "qa-user" and recipient == draft["recipient"]
+        assert call.kwargs["expected_sender"] == "sender@example.test"
+        encoded = encode_email(recipient, subject, content, call.kwargs["attachment"])
+        parsed = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(encoded))
+        part, = parsed.iter_attachments()
+        assert part.get_payload(decode=True) == raw
+        assert part.get_filename() == "resume.txt"
+
+
+def test_invalid_google_refresh_only_disconnects_revoked_credentials():
+    import asyncio
+    import httpx
+    from fastapi import HTTPException
+    from services.gmail_oauth import handle_refresh_error
+
+    db = FakeDB()
+    uid = "qa"
+    connection = {"_id": f"tokens:{uid}", "refreshToken": "encrypted"}
+    db.gmail_oauth.docs.append(connection.copy())
+    for status, error, expected in [(503, "unavailable", 503), (400, "invalid_grant", 403)]:
+        response = httpx.Response(status, json={"error": error})
+        with pytest.raises(HTTPException) as raised:
+            asyncio.run(handle_refresh_error(response, db.gmail_oauth, uid, connection, "Gmail"))
+        assert raised.value.status_code == expected
+        assert bool(db.gmail_oauth.docs) is (expected != 403)

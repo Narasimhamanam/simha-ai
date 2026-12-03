@@ -43,7 +43,9 @@ Write:
 2. A professional email body (3-5 short paragraphs, under 300 words).
    - Open with a clear purpose statement
    - Highlight 2-3 relevant skills/experiences from the résumé
-   - Mention the company by name and show awareness of their work
+   - Mention the company and role using the supplied details
+   - Do not invent facts about the company, applicant, prior contact or referrals
+   - If a person's name is not provided, address the hiring team
    - End with a clear call to action
    - Use a professional but warm tone
 

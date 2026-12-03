@@ -7,6 +7,11 @@ Résumé *contents* (extracted text) must never be logged.
 import asyncio
 import datetime
 import io
+import os
+from pathlib import PurePosixPath
+
+from cryptography.fernet import Fernet, InvalidToken
+from services.encryption import _derive_key
 from typing import Optional
 from uuid import uuid4
 
@@ -104,19 +109,23 @@ async def upload_resume(file: UploadFile, uid: str) -> dict:
     col = _collection()
     fields = {
         "userId": uid,
-        "fileName": file.filename or f"resume.{fmt}",
+        "fileName": (PurePosixPath((file.filename or "").replace("\\", "/")).name
+                     .replace("\r", "").replace("\n", "")[:200]) or f"resume.{fmt}",
         "fileSize": len(raw),
         "format": fmt,
         "extractedLength": len(text),
         "extractedText": text,
         "uploadedAt": now,
+        "attachmentVersion": uuid4().hex if os.getenv("SECRET_KEY") else None,
+        "encryptedAttachment": (await asyncio.to_thread(Fernet(_derive_key()).encrypt, raw)
+                                if os.getenv("SECRET_KEY") else None),
     }
     await col.update_one(
         {"userId": uid},
         {"$set": fields, "$setOnInsert": {"_id": uuid4().hex}},
         upsert=True,
     )
-    saved = await col.find_one({"userId": uid}, {"extractedText": 0})
+    saved = await col.find_one({"userId": uid}, {"extractedText": 0, "encryptedAttachment": 0})
     return {
         "id": saved["_id"] if saved else "",
         "fileName": fields["fileName"],
@@ -124,6 +133,7 @@ async def upload_resume(file: UploadFile, uid: str) -> dict:
         "format": fields["format"],
         "extractedLength": fields["extractedLength"],
         "uploadedAt": now.isoformat(),
+        "attachmentVersion": fields["attachmentVersion"],
     }
 
 
@@ -137,7 +147,7 @@ async def get_resume_text(uid: str) -> Optional[str]:
 async def get_resume_meta(uid: str) -> Optional[dict]:
     """Return metadata for the owner's résumé (no text)."""
     col = _collection()
-    doc = await col.find_one({"userId": uid}, {"extractedText": 0})
+    doc = await col.find_one({"userId": uid}, {"extractedText": 0, "encryptedAttachment": 0})
     if not doc:
         return None
     return {
@@ -145,9 +155,24 @@ async def get_resume_meta(uid: str) -> Optional[dict]:
         "fileName": doc.get("fileName", ""),
         "fileSize": doc.get("fileSize", 0),
         "format": doc.get("format", ""),
+        "attachmentVersion": doc.get("attachmentVersion"),
         "extractedLength": doc.get("extractedLength", 0),
         "uploadedAt": doc["uploadedAt"].isoformat() if isinstance(doc.get("uploadedAt"), datetime.datetime) else "",
     }
+
+
+async def get_resume_attachment(uid: str, version: str) -> tuple[bytes, str, str]:
+    """Load only the exact approved version; never silently replace an attachment."""
+    doc = await _collection().find_one({"userId": uid, "attachmentVersion": version},
+                                       {"encryptedAttachment": 1, "fileName": 1, "format": 1})
+    mime = next((key for key, fmt in ALLOWED_TYPES.items() if fmt == (doc or {}).get("format")), None)
+    if not doc or not doc.get("encryptedAttachment") or not mime:
+        raise HTTPException(409, "The reviewed résumé is no longer available. Regenerate and review new drafts.")
+    try:
+        raw = await asyncio.to_thread(Fernet(_derive_key()).decrypt, doc["encryptedAttachment"])
+    except (InvalidToken, RuntimeError) as exc:
+        raise HTTPException(503, "Cannot load the reviewed résumé. No message was sent.") from exc
+    return raw, doc["fileName"], mime
 
 
 async def delete_resume(uid: str) -> bool:
