@@ -3,7 +3,7 @@ import AgentActionText from "./AgentActionText";
 export default function AgentOutreachActions({
   headingRef, busy, selectionCount, readyCount, prepareProgress, previewPending, readiness, error,
   batchReview, onPrepare, onReview, onOpenReview, needsResumeAction, resumeActionLabel, onResume,
-  onCheckDelivery, deliveryChecking, onSelectDrafts, readyChecks,
+  onCheckDelivery, deliveryChecking, onSelectDrafts, readyChecks, campaignPaused,
 }) {
   return (
     <section aria-labelledby="email-application-steps" className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
@@ -39,7 +39,7 @@ export default function AgentOutreachActions({
           <button className="btn-primary" type="button" disabled={busy} onClick={onOpenReview}>2. Open exact preview</button>
         ) : (
           <button className={readyCount ? "btn-primary" : "btn-ghost"} type="button"
-            disabled={busy || Boolean(readiness.previewReasons.length)} onClick={onReview} aria-describedby="email-review-note" aria-busy={previewPending}>
+            disabled={busy || campaignPaused || Boolean(readiness.previewReasons.length)} onClick={onReview} aria-describedby="email-review-note" aria-busy={previewPending}>
             <AgentActionText active={previewPending}>{previewPending ? "Preparing exact preview…" : readyCount
               ? `2. Review ${readyCount} ${readyCount === 1 ? "email" : "emails"}` : "2. Review prepared emails to send"}</AgentActionText>
           </button>

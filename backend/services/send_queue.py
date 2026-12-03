@@ -207,6 +207,12 @@ async def enqueue(
     """Add a send or scheduled task to the queue. Rejects duplicates and suppressed recipients."""
     col = _col()
     now = datetime.now(timezone.utc)
+    # Owner-bound approval/scheduled rows carry a revision. A stale direct or
+    # scheduled request cannot park itself while a campaign is paused.
+    if metadata and "campaignRevision" in metadata:
+        from services.campaign_state import require_active_campaign, require_campaign_delivery
+        campaign = await require_active_campaign(_db_or_503(), uid, campaign_id, int(metadata["campaignRevision"] or 0))
+        require_campaign_delivery(campaign)
     normalized_recipient = recipient.strip().lower()
     if await is_suppressed(uid, normalized_recipient):
         raise HTTPException(422, f"Recipient {normalized_recipient} is on your suppression list.")
@@ -215,7 +221,8 @@ async def enqueue(
     existing = await col.find_one({"idempotencyKey": key, "userId": uid})
     reopen = bool(existing and outreach_batch_id and existing.get("outreachBatchId")
                   and existing["outreachBatchId"] != outreach_batch_id
-                  and existing["status"] == "failed" and not existing.get("resolvedAt"))
+                  and ((existing["status"] == "failed" and not existing.get("resolvedAt"))
+                       or (existing["status"] == "cancelled" and existing.get("cancelledBeforeProvider") is True)))
     if existing and not reopen:
         return {
             "id": existing["_id"],
@@ -250,6 +257,7 @@ async def enqueue(
         "maxRetries": MAX_RETRIES,
         "lastError": None,
         "providerMessageId": None,
+        "cancelledBeforeProvider": False,
         "metadata": metadata or {},
         "createdAt": now,
         "updatedAt": now,
@@ -258,8 +266,10 @@ async def enqueue(
         item.update(outreachBatchId=outreach_batch_id, resumeVersion=(metadata or {}).get("resumeVersion"),
                     discoveredRecipientKey=normalized_recipient, discoveredRoleKey=discovered_role_key)
     if reopen:
+        guard = {"cancelledBeforeProvider": True} if existing["status"] == "cancelled" else {"resolvedAt": None}
         replaced = await col.find_one_and_update(
-            {"_id": item_id, "userId": uid, "status": "failed", "outreachBatchId": existing["outreachBatchId"]},
+            {"_id": item_id, "userId": uid, "status": existing["status"],
+             "outreachBatchId": existing["outreachBatchId"], **guard},
             {"$set": {k: v for k, v in item.items() if k != "_id"}},
             return_document=ReturnDocument.AFTER,
         )
@@ -331,10 +341,12 @@ async def _deliver_claimed(item: dict, send_fn, batch_guard=None, batch_snapshot
             )):
                 raise HTTPException(409, "The reviewed draft changed. No message was sent.")
             from services import company_discovery
-            from services.campaign_state import campaign_revision, require_current_draft_campaign
+            from services.campaign_state import (
+                campaign_revision, campaign_write_guard, require_campaign_delivery, require_current_draft_campaign,
+            )
             campaign = await require_current_draft_campaign(_db_or_503(), draft)
-            if (item.get("outreachBatchId") and
-                    campaign_revision(campaign) != int(metadata.get("campaignRevision") or 0)):
+            require_campaign_delivery(campaign)
+            if campaign_revision(campaign) != int(metadata.get("campaignRevision") or 0):
                 raise HTTPException(409, "The reviewed campaign changed. Prepare a new batch.")
             if item.get("outreachBatchId"):
                 reconfirmed = await company_discovery.check_current_application_address(
@@ -358,8 +370,12 @@ async def _deliver_claimed(item: dict, send_fn, batch_guard=None, batch_snapshot
                 raise HTTPException(409, "The approval window ended or the batch changed. No message was started.")
             if pace_guard and not await pace_guard():
                 raise HTTPException(409, "The pacing slot could not be confirmed. No message was started.")
-            result = await send_email(uid, item["recipient"], subject, body,
-                                      attachment=attachment, expected_sender=metadata["senderEmail"])
+            async with campaign_write_guard(_db_or_503(), uid, item["campaignId"],
+                                            campaign_revision(campaign), purpose="batch_send"):
+                if batch_guard and not await batch_guard():
+                    raise HTTPException(409, "The approval window ended or the batch changed. No message was started.")
+                result = await send_email(uid, item["recipient"], subject, body,
+                                          attachment=attachment, expected_sender=metadata["senderEmail"])
         else:
             await reserve_hourly_attempt(uid)
             if metadata.get("privacyResumeVersion"):
@@ -370,8 +386,12 @@ async def _deliver_claimed(item: dict, send_fn, batch_guard=None, batch_snapshot
             from services.campaign_state import campaign_write_guard
             existing_draft = await _db_or_503().agent_drafts.find_one(
                 {"_id": item.get("draftId"), "userId": uid, "campaign": item.get("campaignId")})
-            if existing_draft or "campaignRevision" in metadata:
-                expected = int(metadata.get("campaignRevision", (existing_draft or {}).get("campaignRevision")) or 0)
+            owner_campaign = await _db_or_503().agent_campaigns.find_one(
+                {"_id": item.get("campaignId"), "userId": uid}, {"_id": 1})
+            if existing_draft or owner_campaign or "campaignRevision" in metadata:
+                # Missing revision on older owner-bound rows means revision zero;
+                # a pause and resume cannot make that legacy approval valid again.
+                expected = int(metadata.get("campaignRevision") or 0)
                 # Hold the same short lease over the provider call so edits don't
                 # return successfully while an older manual send is in flight.
                 async with campaign_write_guard(_db_or_503(), uid, item["campaignId"], expected, purpose="manual_send"):
@@ -513,7 +533,7 @@ async def retry_item(item_id: str, uid: str, send_fn) -> dict:
         raise HTTPException(404, "Queue item not found.")
     if item.get("outreachBatchId") or (item.get("metadata") or {}).get("resumeVersion"):
         raise HTTPException(409, "Review the draft in a new batch; this delivery cannot be retried from the queue.")
-    if item["status"] in ("sent", "review", "sending"):
+    if item["status"] in ("sent", "review", "sending", "cancelled"):
         raise HTTPException(409, f"Cannot retry item in '{item['status']}' state.")
     if item["attempts"] >= item["maxRetries"]:
         raise HTTPException(409, "Max retries reached for this queue item.")

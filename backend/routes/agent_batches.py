@@ -18,6 +18,7 @@ from outreach_worker_main import inprocess_worker_ready
 from routes.agent_mode import BatchSendInput, agent_user
 from services.campaign_state import (
     campaign_revision, campaign_write_guard, confirm_campaign_write_guard, require_active_campaign,
+    require_campaign_delivery,
 )
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Mode"])
@@ -215,12 +216,13 @@ async def approve_batch(batch_id: str, data: ApproveBatch, user=Depends(agent_us
     row = await db.agent_outreach_batches.find_one(key)
     if not row:
         raise HTTPException(404, "Batch not found.")
-    await require_active_campaign(db, uid, row["campaignId"])
+    active = await require_active_campaign(db, uid, row["campaignId"])
     if not secrets.compare_digest(row.get("previewHash", ""), data.previewHash):
         raise HTTPException(409, "This preview changed. Review the batch again.")
     if (row["status"] in ("approved", "paused", "running", "recovering", "completed", "partial", "blocked", "interrupted")
             or (row["status"] == "cancelled" and row.get("approvedAt"))):
         return _present(row)  # a retry observes the same approval, it never creates another set of deliveries
+    require_campaign_delivery(active)
     delivery = await delivery_readiness(db)
     if not delivery["deliveryAvailable"]:
         raise HTTPException(503, delivery["deliveryReason"])

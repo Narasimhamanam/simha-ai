@@ -16,8 +16,8 @@ remain separate from read-only verification.
 | 6 | Durable send queue | Recover untouched approved items within the approval window; no replay of uncertain Gmail calls. Always-on hosting is separate. |
 | 7 | Duplicate guard | Existing per-owner recipient and role protections retained; discovery canonicalization reduces duplicate listings. |
 | 8 | Honest delivery | Gmail acceptance, failed, uncertain and portal reports stay distinct. No inbox delivery claim. |
-| 9 | Pause and stop | Pause/resume queued approvals; stop unsent items from a running batch. Does not recall messages in flight or pause a whole account. |
-| 10 | Activity | Bounded batch lifecycle and tracker stage history; not a general audit of all historical edits. |
+| 9 | Pause and stop | Pause individual queued approvals or stop unsent items across one campaign. Campaign resume requires fresh approval; it never revives old approvals. In-flight messages cannot be recalled. |
+| 10 | Activity | Bounded campaign pause/resume, batch lifecycle and tracker stage history; not a general audit of all historical edits. |
 | 11 | India filters | Existing cities and optional evidence-based work mode, fresher, year, duration, deadline and paid internship filters. |
 | 12 | Match explanations | Published match facts and private role guide, with evidence and explicit missing information. |
 | 13 | Eligibility | Evidence-backed filter and profile explanations; no inferred hard requirements. |
