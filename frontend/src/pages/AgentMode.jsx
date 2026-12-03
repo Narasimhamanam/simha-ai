@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import API from "../services/api";
 
 const locations = ["Guntur", "Vijayawada", "Amaravati"];
-const oauthInFlight = new Map();
 const OAUTH_QUERY_KEYS = [
   "oauth", "code", "state", "scope", "authuser",
   "prompt", "error", "error_description", "hd", "iss", "session_state",
@@ -55,6 +54,10 @@ export default function AgentMode({ navigate, onReauth }) {
   const [error, setError] = useState("");
 
   const [attempt, setAttempt] = useState(0);
+  // Snapshot the callback before the effect removes the one-time data from the URL.
+  const [oauthParams] = useState(() => new URLSearchParams(window.location.search));
+  const oauthRequest = useRef(null);
+  const oauthHandled = useRef(false);
 
   const loadWorkspace = useCallback(async (signal) => {
     const { data } = await API.get("/api/agent/home", { signal });
@@ -84,14 +87,14 @@ export default function AgentMode({ navigate, onReauth }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    const params = new URLSearchParams(window.location.search);
+    const params = oauthParams;
     const code = params.get("code");
     const state = params.get("state");
     const oauthKind = params.get("oauth");
     const oauthError = params.get("error");
 
     // Synchronously strip OAuth params & keep URL on /agent so refreshes stay inside Agent Mode
-    if (oauthKind || code || state || oauthError || params.has("iss")) {
+    if (!oauthHandled.current && (oauthKind === "gmail" || oauthKind === "calendar")) {
       const cleanUrl = new URL(window.location.href);
       for (const key of OAUTH_QUERY_KEYS) cleanUrl.searchParams.delete(key);
       cleanUrl.pathname = "/agent";
@@ -99,7 +102,9 @@ export default function AgentMode({ navigate, onReauth }) {
     }
 
     (async () => {
-      if (oauthKind === "gmail" || oauthKind === "calendar") {
+      if (!oauthHandled.current && (oauthKind === "gmail" || oauthKind === "calendar")) {
+        await Promise.resolve();
+        if (controller.signal.aborted) return;
         const service = oauthKind === "gmail" ? "Gmail" : "Google Calendar";
         if (oauthError === "access_denied") {
           if (!controller.signal.aborted) {
@@ -110,14 +115,12 @@ export default function AgentMode({ navigate, onReauth }) {
             setError(`Could not connect ${service}. Use Connect to try again.`);
           }
         } else {
-          const dedupKey = `${oauthKind}:${state}:${code}`;
           try {
-            let req = oauthInFlight.get(dedupKey);
-            if (!req) {
-              req = API.post(`/api/agent/${oauthKind}/callback`, { code, state });
-              oauthInFlight.set(dedupKey, req);
-            }
-            const { data } = await req;
+            // Authorization codes are single use; never retry an ambiguous exchange.
+            oauthRequest.current ??= API.post(
+              `/api/agent/${oauthKind}/callback`, { code, state }, { skipRetry: true },
+            );
+            const { data } = await oauthRequest.current;
             if (!controller.signal.aborted) {
               if (oauthKind === "gmail" && data?.email) setGmailEmail(data.email);
               setStatusMsg(`${service} connected${data?.email ? ` (${data.email})` : ""}.`);
@@ -130,6 +133,7 @@ export default function AgentMode({ navigate, onReauth }) {
             }
           }
         }
+        if (!controller.signal.aborted) oauthHandled.current = true;
       }
       if (controller.signal.aborted) return;
       try {
@@ -146,7 +150,7 @@ export default function AgentMode({ navigate, onReauth }) {
     })();
 
     return () => controller.abort();
-  }, [loadWorkspace, attempt]);
+  }, [loadWorkspace, attempt, oauthParams]);
 
   async function run(operation, successText = "") {
     setBusy(true);

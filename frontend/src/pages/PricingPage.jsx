@@ -1,9 +1,11 @@
+import { useRef } from "react";
 import { Check, ArrowLeft, ShieldCheck, Lock, Sparkles, Calendar } from "lucide-react";
 import ProBilling from "../components/ProBilling";
 import { formatInr, usePlans } from "../config/plans";
 
-export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade }) {
+export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade, onSignIn }) {
   const plans = usePlans();
+  const billingRef = useRef(null);
   const monthly = plans.monthly;
   const yearly = plans.yearly;
   const isPassActive = usage?.is_premium || ["ASTRA_7_DAY", "SIMHA_7_DAY", "monthly", "yearly", "pro"].includes(usage?.plan);
@@ -16,7 +18,7 @@ export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade })
           onClick={onBack}
           className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--muted)] hover:text-[var(--text)] mb-6 transition"
         >
-          <ArrowLeft size={14} /> Back to workspace
+          <ArrowLeft size={14} /> {user ? "Back to workspace" : "Back to home"}
         </button>
 
         {/* Active Pass Banner */}
@@ -40,7 +42,10 @@ export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade })
         )}
 
         {/* Razorpay Checkout & Billing */}
-        <ProBilling user={user} onLegal={onLegal} onPaymentSuccess={onUpgrade} />
+        <div ref={billingRef}>
+          <ProBilling user={user} onLegal={onLegal} onPaymentSuccess={onUpgrade} />
+          {!user && <button onClick={onSignIn} className="btn-simha mt-3">Sign in to view billing</button>}
+        </div>
 
         {/* Plan Comparison */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-3xl mx-auto mt-8">
@@ -102,8 +107,8 @@ export default function PricingPage({ user, usage, onBack, onLegal, onUpgrade })
                 </li>
               </ul>
             </div>
-            <button onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })} className="btn-simha w-full !py-2.5 text-xs font-bold">
-              Select Plan Above
+            <button onClick={() => user ? billingRef.current?.scrollIntoView({ behavior: "smooth" }) : onSignIn?.()} className="btn-simha w-full !py-2.5 text-xs font-bold">
+              {user ? "Select Plan Above" : "Sign in to choose Pro"}
             </button>
           </div>
         </div>
