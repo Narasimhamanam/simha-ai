@@ -12,6 +12,9 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from services.job_research import find_skills, published_compensation
+from services.official_career_sources import EXTRA_CAREER_PAGES, fetch_official_careers
+
 log = logging.getLogger("uvicorn.error")
 
 
@@ -34,6 +37,7 @@ BOARDS = (
     Board("Gagan APPS", "Official careers", "https://gaganapps.in/career"),
     Board("Breeur Solutions", "Official careers", "https://www.breeur.com/careers/"),
     Board("GIRI Tech Services", "Official careers", "https://www.giritechservices.in/hiring.html"),
+    *(Board(name, "Employer careers", url) for name, url in EXTRA_CAREER_PAGES),
 )
 # Only employer-controlled domains. Do not use ATS privacy/support contacts or guess addresses.
 _COMPANY_DOMAINS = {
@@ -246,6 +250,8 @@ async def _official_postings(client: httpx.AsyncClient, board: Board) -> list[di
 
 
 async def _board_postings(client: httpx.AsyncClient, board: Board) -> list[dict]:
+    if board.provider == "Employer careers":
+        return await fetch_official_careers(client, board.company, board.slug)
     if board.provider == "Official careers":
         return await _official_postings(client, board)
     if board.provider == "Greenhouse":
@@ -286,7 +292,10 @@ async def _board_postings(client: httpx.AsyncClient, board: Board) -> list[dict]
                            "location": location.strip()[:240], "url": url,
                            "source": board.provider,
                            "contact": published_application_contact(board.company, description, url)
-                           if isinstance(description, str) else None})
+                           if isinstance(description, str) else None,
+                           "skillsText": description[:5000] if isinstance(description, str) else "",
+                           "compensation": published_compensation(description) if isinstance(description, str) else "",
+                           "compensationSource": url})
     return result
 
 
@@ -396,6 +405,12 @@ async def search_companies(
                     }
                     if tier == 2:
                         row.update(trackerUrl=job["trackerUrl"], availability="check_on_company_site")
+                    else:
+                        skills = find_skills(" ".join((job["title"], job.get("skillsText") or "")))
+                        if skills:
+                            row["listingSkills"] = skills
+                        if job.get("compensation") and _safe_url(job.get("compensationSource")):
+                            row.update(compensation=job["compensation"], compensationSource=job["compensationSource"])
                     companies.append(row)
                     break
                 if len(companies) >= max_results:

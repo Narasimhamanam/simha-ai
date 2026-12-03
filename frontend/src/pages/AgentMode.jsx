@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import API from "../services/api";
 import CityMultiSelect from "../components/CityMultiSelect";
+import AgentActionText from "../components/AgentActionText";
+import OpeningEvidence from "../components/OpeningEvidence";
 import { MAX_EMAIL_BATCH, prepareBatch, splitDiscoveryResults, toggleBatchSelection } from "../services/agentBatch";
 
 import AgentBatchStatus from "../components/AgentBatchStatus";
@@ -63,6 +65,9 @@ export default function AgentMode({ navigate, onReauth }) {
   const [campaigns, setCampaigns] = useState([]);
   const [campaignCities, setCampaignCities] = useState([]);
   const [campaignLocationError, setCampaignLocationError] = useState("");
+  const [editingCampaign, setEditingCampaign] = useState(null);
+  const [deletingCampaign, setDeletingCampaign] = useState(null);
+  const [campaignReload, setCampaignReload] = useState(0);
   const [selected, setSelected] = useState("");
   const [drafts, setDrafts] = useState([]);
   const [queue, setQueue] = useState([]);
@@ -101,6 +106,9 @@ export default function AgentMode({ navigate, onReauth }) {
   const [calendarResult, setCalendarResult] = useState(null);
 
   const [busy, setBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState("");
+  const operationLock = useRef(false);
+  const resumeInputRef = useRef(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
 
@@ -222,8 +230,11 @@ export default function AgentMode({ navigate, onReauth }) {
     return () => controller.abort();
   }, [loadWorkspace, attempt, oauthParams]);
 
-  async function run(operation, successText = "") {
+  async function run(operation, successText = "", action = "") {
+    if (operationLock.current) return;
+    operationLock.current = true;
     setBusy(true);
+    setPendingAction(action);
     setError("");
     setStatusMsg("");
     try {
@@ -242,7 +253,9 @@ export default function AgentMode({ navigate, onReauth }) {
         }
       }
     } finally {
+      operationLock.current = false;
       setBusy(false);
+      setPendingAction("");
     }
   }
 
@@ -258,7 +271,7 @@ export default function AgentMode({ navigate, onReauth }) {
       });
       setResumeMeta(data);
       setSelectedDrafts([]);
-    }, "Résumé uploaded and text extracted.");
+    }, "Résumé uploaded and text extracted.", "Uploading résumé…");
   }
 
   function handleResumeDelete() {
@@ -266,32 +279,123 @@ export default function AgentMode({ navigate, onReauth }) {
       await API.delete("/api/agent/resume");
       setResumeMeta(null);
       setSelectedDrafts([]);
-    }, "Résumé deleted.");
+    }, "Résumé deleted.", "Deleting résumé…");
+  }
+
+  function clearCampaignForm() {
+    setEditingCampaign(null);
+    setCampaignCities([]);
+    setCampaignLocationError("");
+  }
+
+  function startEditCampaign(campaign) {
+    setDeletingCampaign(null);
+    setEditingCampaign(campaign);
+    setCampaignCities(campaign.locations || []);
+    setCampaignLocationError("");
+    setError("");
+  }
+
+  async function refreshCampaignConflict(previous) {
+    const { data } = await API.get("/api/agent/campaigns", { skipRetry: true });
+    const latest = (data || []).find((item) => item._id === previous._id);
+    const changed = !latest || (latest.revision ?? 0) !== (previous.revision ?? 0);
+    setCampaigns(data || []);
+    if (changed && previous._id === selected) {
+      resetBatch();
+      writeTabValue(campaignPreviewKey(selected), "");
+      if (latest) {
+        setCampaignReload((revision) => revision + 1);
+        setDrafts((items) => items.filter((item) => item.status === "Sent"));
+        await refreshAfterBatch(selected);
+      } else {
+        setSelected("");
+        setDrafts([]);
+        setQueue([]);
+        writeTabValue(CAMPAIGN_STORAGE, "");
+      }
+    }
+    return changed;
   }
 
   function campaignSubmit(event) {
     event.preventDefault();
+    if (busy) return;
     const formEl = event.currentTarget;
     const form = new FormData(formEl);
-    if (!form.getAll("locations").length) {
+    const locations = form.getAll("locations");
+    if (!locations.length) {
       setCampaignLocationError("Pick at least one city for this campaign.");
       return;
     }
+    const payload = { ...Object.fromEntries(form), locations };
+    const editing = editingCampaign;
     run(async () => {
-      const { data } = await API.post("/api/agent/campaigns", {
-        ...Object.fromEntries(form),
-        locations: form.getAll("locations"),
-      });
-      setCampaigns((items) => [data, ...items]);
-      resetBatch();
-      setDrafts([]);
-      setQueue([]);
-      writeTabValue(CAMPAIGN_STORAGE, data._id);
-      setSelected(data._id);
-      formEl.reset();
-      setCampaignCities([]);
-      setCampaignLocationError("");
-    }, "Campaign created.");
+      let data;
+      try {
+        ({ data } = editing
+          ? await API.patch(`/api/agent/campaigns/${editing._id}`, { ...payload, revision: editing.revision ?? 0 }, { skipRetry: true })
+          : await API.post("/api/agent/campaigns", payload, { skipRetry: true }));
+      } catch (error) {
+        if (editing && error?.response?.status === 409) {
+          try {
+            if (await refreshCampaignConflict(editing)) clearCampaignForm();
+          } catch { /* Preserve values and original conflict if refresh also fails. */ }
+        }
+        throw error;
+      }
+      if (editing) {
+        setCampaigns((items) => items.map((item) => item._id === editing._id ? data : item));
+        if (editing._id === selected) {
+          resetBatch();
+          writeTabValue(campaignPreviewKey(selected), "");
+          setCampaignReload((revision) => revision + 1);
+          setDrafts((items) => items.filter((item) => item.status === "Sent"));
+          setScheduleInputs({});
+          setDraftForm({ company: "", recipient: "", recipientName: "", source: "", subject: "", body: "" });
+          await refreshAfterBatch(selected);
+        }
+      } else {
+        setCampaigns((items) => [data, ...items]);
+        resetBatch();
+        setDrafts([]);
+        setQueue([]);
+        writeTabValue(CAMPAIGN_STORAGE, data._id);
+        setSelected(data._id);
+        formEl.reset();
+      }
+      setDeletingCampaign(null);
+      clearCampaignForm();
+    }, editing ? "Campaign updated." : "Campaign created.", editing ? "Saving campaign…" : "Creating campaign…");
+  }
+
+  function deleteSelectedCampaign() {
+    const campaign = deletingCampaign;
+    if (!campaign || busy) return;
+    run(async () => {
+      try {
+        await API.delete(`/api/agent/campaigns/${campaign._id}`, {
+          params: { revision: campaign.revision ?? 0 }, skipRetry: true,
+        });
+      } catch (error) {
+        if (error?.response?.status === 409) {
+          try { await refreshCampaignConflict(campaign); } catch { /* Keep original conflict. */ }
+          setDeletingCampaign(null);
+        }
+        throw error;
+      }
+      setCampaigns((items) => items.filter((item) => item._id !== campaign._id));
+      setDeletingCampaign(null);
+      if (editingCampaign?._id === campaign._id) clearCampaignForm();
+      if (selected === campaign._id) {
+        resetBatch();
+        setSelected("");
+        setDrafts([]);
+        setQueue([]);
+        writeTabValue(CAMPAIGN_STORAGE, "");
+      }
+      writeTabValue(campaignPreviewKey(campaign._id), "");
+    }, "Campaign deleted.", "Deleting campaign…");
   }
 
   async function selectCampaign(campaignId) {
@@ -402,7 +506,7 @@ export default function AgentMode({ navigate, onReauth }) {
       if (!signal.aborted) setApplicationsLoadError("Could not load your application history. Refresh to try again.");
     });
     return () => controller.abort();
-  }, [selected, applySavedBatch]);
+  }, [selected, campaignReload, applySavedBatch]);
 
   const refreshAfterBatch = useCallback(async (campaignId, signal) => {
     const [d, q, h] = await Promise.allSettled([
@@ -568,7 +672,7 @@ export default function AgentMode({ navigate, onReauth }) {
       const { data } = await API.post(`/api/agent/campaigns/${active._id}/discover`, {}, { skipRetry: true });
       setDiscovery(data);
       setSelectedListings([]);
-    });
+    }, "", "Discovering companies…");
   }
 
   function handleGenerateDraft() {
@@ -670,7 +774,7 @@ export default function AgentMode({ navigate, onReauth }) {
         setGmailConnected(true);
         setGmailEmail(data.email || "");
       } else if (data.connected) setCalendarConnected(true);
-    });
+    }, "", kind === "gmail" ? "Connecting Gmail…" : "Connecting Calendar…");
   }
 
   function handleDisconnectOAuth(kind) {
@@ -682,7 +786,7 @@ export default function AgentMode({ navigate, onReauth }) {
       } else {
         setCalendarConnected(false);
       }
-    }, `${kind === "gmail" ? "Gmail" : "Google Calendar"} disconnected.`);
+    }, `${kind === "gmail" ? "Gmail" : "Google Calendar"} disconnected.`, kind === "gmail" ? "Disconnecting Gmail…" : "Disconnecting Calendar…");
   }
 
   function handleAddSuppression(event) {
@@ -825,6 +929,7 @@ export default function AgentMode({ navigate, onReauth }) {
   return (
     <main className="flex-1 overflow-auto bg-[var(--bg)] text-[var(--text)] p-5">
       <div className="mx-auto max-w-4xl space-y-6">
+        <div role="status" aria-live="polite" className="sr-only">{pendingAction}</div>
         <div className="flex items-center justify-between">
           <button className="btn-ghost" onClick={() => navigate("chat")}>
             Back to chat
@@ -834,7 +939,15 @@ export default function AgentMode({ navigate, onReauth }) {
 
         <h1 className="text-3xl font-semibold">Agent Mode</h1>
 
-        {access === "loading" && <p role="status">Checking Pro access.</p>}
+        {access === "loading" && (
+          <p role="status">
+            <AgentActionText active>
+              {attempt === 0 && oauthParams.get("oauth") === "gmail" ? "Finishing Gmail connection…"
+                : attempt === 0 && oauthParams.get("oauth") === "calendar" ? "Finishing Calendar connection…"
+                  : "Checking Pro access…"}
+            </AgentActionText>
+          </p>
+        )}
         {access === "expired" && (
           <section role="alert" className="rounded-2xl border border-[var(--border)] p-6 space-y-3">
             <h2 className="text-xl font-semibold">Session Expired</h2>
@@ -845,7 +958,7 @@ export default function AgentMode({ navigate, onReauth }) {
           </section>
         )}
         {access === "error" && (
-          <p role="alert">Could not check Pro access. <button className="btn-ghost" onClick={() => setAttempt(value => value + 1)}>Retry access check</button></p>
+          <p role="alert">Could not check Pro access. <button className="btn-ghost" onClick={() => { setAccess("loading"); setAttempt(value => value + 1); }}>Retry access check</button></p>
         )}
         {access === "locked" && (
           <section className="rounded-2xl border border-[var(--border)] p-6 space-y-3">
@@ -909,28 +1022,28 @@ export default function AgentMode({ navigate, onReauth }) {
                 <section className="grid gap-4 md:grid-cols-2">
                   <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
                     <h2 className="text-lg font-semibold">Résumé (PDF, DOCX, TXT · max 5 MB)</h2>
-                    {resumeMeta ? (
-                      <div className="space-y-2 text-sm">
-                        <p>
-                          <strong>{resumeMeta.fileName}</strong> ({resumeMeta.format?.toUpperCase()} ·{" "}
-                          {Math.round((resumeMeta.fileSize || 0) / 1024)} KB · {resumeMeta.extractedLength} chars extracted)
-                        </p>
-                        <div className="flex gap-2">
-                          <label className="btn-ghost cursor-pointer">
-                            Replace résumé
-                            <input type="file" hidden accept=".pdf,.docx,.txt" onChange={handleResumeUpload} disabled={busy} />
-                          </label>
-                          <button className="btn-ghost text-red-400" disabled={busy} onClick={handleResumeDelete}>
-                            Delete résumé
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <label className="btn-primary inline-block cursor-pointer">
-                        Upload résumé
-                        <input type="file" hidden accept=".pdf,.docx,.txt" onChange={handleResumeUpload} disabled={busy} />
-                      </label>
+                    {resumeMeta && (
+                      <p className="text-sm break-words">
+                        <strong>{resumeMeta.fileName}</strong> ({resumeMeta.format?.toUpperCase()} ·{" "}
+                        {Math.round((resumeMeta.fileSize || 0) / 1024)} KB · {resumeMeta.extractedLength} chars extracted)
+                      </p>
                     )}
+                    <input ref={resumeInputRef} type="file" hidden accept=".pdf,.docx,.txt" onChange={handleResumeUpload} disabled={busy} />
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className={resumeMeta ? "btn-ghost" : "btn-primary"}
+                        disabled={busy} aria-busy={pendingAction === "Uploading résumé…"} onClick={() => resumeInputRef.current?.click()}>
+                        <AgentActionText active={pendingAction === "Uploading résumé…"}>
+                          {pendingAction === "Uploading résumé…" ? pendingAction : resumeMeta ? "Replace résumé" : "Upload résumé"}
+                        </AgentActionText>
+                      </button>
+                      {resumeMeta && (
+                        <button type="button" className="btn-ghost text-red-400" disabled={busy} aria-busy={pendingAction === "Deleting résumé…"} onClick={handleResumeDelete}>
+                          <AgentActionText active={pendingAction === "Deleting résumé…"}>
+                            {pendingAction === "Deleting résumé…" ? pendingAction : "Delete résumé"}
+                          </AgentActionText>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
@@ -945,24 +1058,32 @@ export default function AgentMode({ navigate, onReauth }) {
                         Gmail (send only): {!gmailReady ? "Unavailable" : gmailConnected ? (gmailEmail ? `Connected (${gmailEmail})` : "Connected") : "Not connected"}
                       </span>
                       {gmailConnected ? (
-                        <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("gmail")}>
-                          Disconnect Gmail
+                        <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("gmail")} aria-busy={pendingAction === "Disconnecting Gmail…"}>
+                          <AgentActionText active={pendingAction === "Disconnecting Gmail…"}>
+                            {pendingAction === "Disconnecting Gmail…" ? pendingAction : "Disconnect Gmail"}
+                          </AgentActionText>
                         </button>
                       ) : (
-                        <button className="btn-primary" disabled={busy || !gmailReady} onClick={() => handleConnectOAuth("gmail")}>
-                          Connect Gmail
+                        <button className="btn-primary" disabled={busy || !gmailReady} onClick={() => handleConnectOAuth("gmail")} aria-busy={pendingAction === "Connecting Gmail…"}>
+                          <AgentActionText active={pendingAction === "Connecting Gmail…"}>
+                            {pendingAction === "Connecting Gmail…" ? pendingAction : "Connect Gmail"}
+                          </AgentActionText>
                         </button>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                       <span>Calendar (events): {!calendarReady ? "Unavailable" : calendarConnected ? "Connected" : "Not connected"}</span>
                       {calendarConnected ? (
-                        <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("calendar")}>
-                          Disconnect Calendar
+                        <button className="btn-ghost" disabled={busy} onClick={() => handleDisconnectOAuth("calendar")} aria-busy={pendingAction === "Disconnecting Calendar…"}>
+                          <AgentActionText active={pendingAction === "Disconnecting Calendar…"}>
+                            {pendingAction === "Disconnecting Calendar…" ? pendingAction : "Disconnect Calendar"}
+                          </AgentActionText>
                         </button>
                       ) : (
-                        <button className="btn-primary" disabled={busy || !calendarReady} onClick={() => handleConnectOAuth("calendar")}>
-                          Connect Calendar
+                        <button className="btn-primary" disabled={busy || !calendarReady} onClick={() => handleConnectOAuth("calendar")} aria-busy={pendingAction === "Connecting Calendar…"}>
+                          <AgentActionText active={pendingAction === "Connecting Calendar…"}>
+                            {pendingAction === "Connecting Calendar…" ? pendingAction : "Connect Calendar"}
+                          </AgentActionText>
                         </button>
                       )}
                     </div>
@@ -975,17 +1096,20 @@ export default function AgentMode({ navigate, onReauth }) {
                 {/* 2. Campaign Creation */}
                 <section className="rounded-2xl border border-[var(--border)] p-4 space-y-4">
                   <h2 className="text-xl font-semibold">Outreach campaigns</h2>
-                  <form className="grid gap-3" onSubmit={campaignSubmit}>
+                  <form key={editingCampaign?._id || "new-campaign"} className="grid gap-3" onSubmit={campaignSubmit}
+                    aria-label={editingCampaign ? "Edit campaign" : "Create campaign"}>
+                    <h3 className="font-semibold">{editingCampaign ? `Edit campaign: ${editingCampaign.role}` : "New campaign"}</h3>
+                    <fieldset disabled={busy} className="grid gap-3">
                     <label>
                       Goal{" "}
-                      <select name="goal" className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
+                      <select name="goal" defaultValue={editingCampaign?.goal || "Internship"} className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
                         <option>Internship</option>
                         <option>Job</option>
                       </select>
                     </label>
                     <label>
                       Role{" "}
-                      <input name="role" required minLength={2} maxLength={120} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
+                      <input name="role" defaultValue={editingCampaign?.role || ""} required minLength={2} maxLength={120} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
                     </label>
                     <CityMultiSelect
                       value={campaignCities}
@@ -997,7 +1121,7 @@ export default function AgentMode({ navigate, onReauth }) {
                     />
                     <label>
                       Stipend{" "}
-                      <select name="stipend" className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
+                      <select name="stipend" defaultValue={editingCampaign?.stipend || "Any"} className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
                         <option>Any</option>
                         <option>Paid only</option>
                         <option>Unpaid OK</option>
@@ -1005,27 +1129,51 @@ export default function AgentMode({ navigate, onReauth }) {
                     </label>
                     <label>
                       Notes{" "}
-                      <textarea name="instructions" maxLength={1000} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
+                      <textarea name="instructions" defaultValue={editingCampaign?.instructions || ""} maxLength={1000} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
                     </label>
-                    <button className="btn-primary w-fit" disabled={busy}>
-                      Create campaign
-                    </button>
+                    </fieldset>
+                    <div className="flex flex-wrap gap-2">
+                      <button className="btn-primary w-fit" disabled={busy}
+                        aria-busy={["Saving campaign…", "Creating campaign…"].includes(pendingAction)}>
+                        <AgentActionText active={["Saving campaign…", "Creating campaign…"].includes(pendingAction)}>
+                          {["Saving campaign…", "Creating campaign…"].includes(pendingAction)
+                            ? pendingAction : editingCampaign ? "Save campaign changes" : "Create campaign"}
+                        </AgentActionText>
+                      </button>
+                      {editingCampaign && <button type="button" className="btn-ghost" disabled={busy} onClick={clearCampaignForm}>Cancel edit</button>}
+                    </div>
                   </form>
 
                   <div className="flex flex-wrap gap-2">
                     {!campaigns.length && <p className="text-sm text-[var(--muted)]">No campaigns yet.</p>}
                     {campaigns.map((item) => (
-                      <button
-                        key={item._id}
-                        className={selected === item._id ? "btn-primary" : "btn-ghost"}
-                        disabled={busy}
-                        aria-pressed={selected === item._id}
-                        onClick={() => selectCampaign(item._id)}
-                      >
-                        {item.role} ({item.goal})
-                      </button>
+                      <div key={item._id} className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border)] p-1">
+                        <button type="button" className={selected === item._id ? "btn-primary" : "btn-ghost"}
+                          disabled={busy} aria-pressed={selected === item._id} onClick={() => selectCampaign(item._id)}>
+                          {item.role} ({item.goal})
+                        </button>
+                        <button type="button" className="btn-ghost" disabled={busy}
+                          aria-label={`Edit campaign: ${item.role}`} onClick={() => startEditCampaign(item)}>Edit</button>
+                        <button type="button" className="btn-ghost text-red-400" disabled={busy}
+                          aria-label={`Delete campaign: ${item.role}`} onClick={() => setDeletingCampaign(item)}>Delete</button>
+                      </div>
                     ))}
                   </div>
+                  {deletingCampaign && (
+                    <section aria-labelledby="confirm-delete-campaign" className="rounded-xl border border-[var(--border)] p-3 space-y-2">
+                      <h3 id="confirm-delete-campaign" className="font-semibold">Delete {deletingCampaign.role} campaign?</h3>
+                      <p className="text-sm">This removes the campaign from Agent Mode. Emails already sent cannot be recalled.</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" className="btn-ghost" disabled={busy} onClick={() => setDeletingCampaign(null)}>Keep campaign</button>
+                        <button type="button" className="btn-ghost text-red-400" disabled={busy}
+                          aria-busy={pendingAction === "Deleting campaign…"} onClick={deleteSelectedCampaign}>
+                          <AgentActionText active={pendingAction === "Deleting campaign…"}>
+                            {pendingAction === "Deleting campaign…" ? pendingAction : "Confirm delete campaign"}
+                          </AgentActionText>
+                        </button>
+                      </div>
+                    </section>
+                  )}
                 </section>
 
                 {/* 3. Company Discovery & Draft Composer */}
@@ -1035,8 +1183,8 @@ export default function AgentMode({ navigate, onReauth }) {
                       <h3 className="text-lg font-semibold">
                         Company discovery &amp; drafts · {activeCampaign.role}
                       </h3>
-                      <button className="btn-ghost" disabled={busy} onClick={handleDiscoverCompanies}>
-                        Discover companies
+                      <button className="btn-ghost" disabled={busy} onClick={handleDiscoverCompanies} aria-busy={pendingAction === "Discovering companies…"}>
+                        <AgentActionText active={pendingAction === "Discovering companies…"}>{pendingAction === "Discovering companies…" ? pendingAction : "Discover companies"}</AgentActionText>
                       </button>
                     </div>
 
@@ -1048,6 +1196,14 @@ export default function AgentMode({ navigate, onReauth }) {
                     )}
                     {discovery?.message && (
                       <p role="status" className="text-xs text-[var(--muted)]">{discovery.message}</p>
+                    )}
+                    {!!discovery?.searchDetails && (
+                      <p className="text-xs text-[var(--muted)]">
+                        {emailListings.length} with application email · {websiteListings.length} website only
+                        {Number.isFinite(discovery.searchDetails.compensationResults)
+                          && ` · ${discovery.searchDetails.compensationResults} with published compensation`}
+                        {discovery.searchDetails.resumeSkillsUsed > 0 && " · Compared against skills from your résumé"}
+                      </p>
                     )}
                     <section aria-label="Email applications" className="space-y-2">
                       <h4 className="font-semibold">Email applications</h4>
@@ -1069,14 +1225,9 @@ export default function AgentMode({ navigate, onReauth }) {
                                   <input type="checkbox" checked={checked}
                                     disabled={busy || !!batchReview || (!checked && selectedListings.length >= MAX_EMAIL_BATCH)}
                                     onChange={() => toggleSelection(setSelectedListings, key)} />
-                                  {c.name}
+                                  <span><strong>{c.name}</strong> · {listingTitle(c) || "Role not published"}</span>
                                 </label>
-                                {listingTitle(c) && <p>{listingTitle(c)}{c.location && ` · ${c.location}`}</p>}
-                                <p className="text-[var(--muted)]">{c.snippet}</p>
-                                <p className="break-words text-xs">Published application email: {c.contacts[0].email}</p>
-                                <a href={c.provenanceUrl || c.url} target="_blank" rel="noreferrer" className="underline">
-                                  See official listing
-                                </a>
+                                <OpeningEvidence opening={c} email />
                               </article>
                             );
                           })}
@@ -1153,11 +1304,8 @@ export default function AgentMode({ navigate, onReauth }) {
                               const applied = findWebsiteApplication(websiteApplications, c);
                               return <article key={listingKey(c)} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
                                 <h5 className="font-semibold">{c.name}</h5>
-                                {listingTitle(c) && <p>{listingTitle(c)}{c.location && ` · ${c.location}`}</p>}
-                                <p className="text-[var(--muted)]">{c.snippet}</p>
-                                {c.trackerUrl && (
-                                  <p className="text-xs">Tracker lead. Availability is not verified; check the employer’s page to see if it’s still open.</p>
-                                )}
+                                <p className="font-medium">{listingTitle(c) || "Role not published"}</p>
+                                <OpeningEvidence opening={c} />
                                 <div className="flex flex-wrap gap-3">
                                   <a href={c.url || c.provenanceUrl} target="_blank" rel="noreferrer" className="underline">
                                     {c.trackerUrl ? "Check employer page" : "Apply on employer site"}

@@ -271,9 +271,11 @@ async def _deliver_claimed(item: dict, send_fn, batch_guard=None, batch_snapshot
             )):
                 raise HTTPException(409, "The reviewed draft changed. No message was sent.")
             from services import company_discovery
-            campaign = await _db_or_503().agent_campaigns.find_one({"_id": draft["campaign"], "userId": uid})
-            if not campaign:
-                raise HTTPException(409, "The application campaign no longer exists.")
+            from services.campaign_state import campaign_revision, require_current_draft_campaign
+            campaign = await require_current_draft_campaign(_db_or_503(), draft)
+            if (item.get("outreachBatchId") and
+                    campaign_revision(campaign) != int(metadata.get("campaignRevision") or 0)):
+                raise HTTPException(409, "The reviewed campaign changed. Prepare a new batch.")
             if item.get("outreachBatchId"):
                 reconfirmed = await company_discovery.check_current_application_address(
                     campaign["role"], campaign["locations"], campaign["goal"], draft)
@@ -303,7 +305,17 @@ async def _deliver_claimed(item: dict, send_fn, batch_guard=None, batch_snapshot
                 resume = await get_resume_meta(uid)
                 if not resume or resume.get("attachmentVersion") != metadata["privacyResumeVersion"]:
                     raise HTTPException(409, "The résumé used to prepare this draft was removed or replaced. Review a new draft.")
-            result = await send_fn(item["recipient"], subject, body)
+            from services.campaign_state import campaign_write_guard
+            existing_draft = await _db_or_503().agent_drafts.find_one(
+                {"_id": item.get("draftId"), "userId": uid, "campaign": item.get("campaignId")})
+            if existing_draft or "campaignRevision" in metadata:
+                expected = int(metadata.get("campaignRevision", (existing_draft or {}).get("campaignRevision")) or 0)
+                # Hold the same short lease over the provider call so edits don't
+                # return successfully while an older manual send is in flight.
+                async with campaign_write_guard(_db_or_503(), uid, item["campaignId"], expected, purpose="manual_send"):
+                    result = await send_fn(item["recipient"], subject, body)
+            else:
+                result = await send_fn(item["recipient"], subject, body)
         done_at = datetime.now(timezone.utc)
         persisted = await col.update_one(
             {"_id": item_id, "userId": uid, "status": "sending"},
