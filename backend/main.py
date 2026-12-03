@@ -118,10 +118,12 @@ from routes.razorpay_billing import router as razorpay_router
 from routes.agent_mode import agent_user, router as agent_router, scheduled_email_enabled
 from routes.agent_applications import router as agent_applications_router
 from routes.agent_batches import delivery_enabled, router as agent_batches_router
+from routes.agent_campaign_admin import router as agent_campaign_admin_router
 from outreach_worker_main import run_outreach_worker
 app.include_router(agent_router)
 app.include_router(agent_applications_router)
 app.include_router(agent_batches_router)
+app.include_router(agent_campaign_admin_router)
 app.include_router(razorpay_router)
 app.include_router(payments_router)
 app.include_router(admin_router)

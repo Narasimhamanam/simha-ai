@@ -295,7 +295,7 @@ def test_website_application_is_user_reported_owned_and_undoable(api, monkeypatc
     assert client.get(base).json() == [saved]
     item = f"{base}/{saved['_id']}"
     identity["uid"] = "second-user"
-    assert client.get(base).json() == []
+    assert client.get(base).status_code == 404
     assert client.delete(item).status_code == 404
     identity["uid"] = "qa-user"
     assert client.delete(item).json() == {"deleted": True}
@@ -351,3 +351,31 @@ def test_saved_discovery_uses_campaign_filters_and_is_owner_scoped(api, monkeypa
     identity["uid"] = "second-user"
     assert client.get(base + "/openings").status_code == 404
     assert client.post(base + "/discover").status_code == 404
+
+
+def test_discovery_ranks_public_evidence_with_local_resume_without_exposing_resume(api, monkeypatch):
+    client, db, _ = api
+    db.agent_campaigns.docs.append({"_id": "campaign", "userId": "qa-user", "role": "Software Developer",
+                                     "locations": ["Vijayawada"], "goal": "Job", "revision": 2})
+    resume_text = AsyncMock(return_value="Applicant: private-example@example.test. Python and React.")
+    monkeypatch.setattr("services.resume.get_resume_text", resume_text)
+    rows = [
+        {"name": "Website", "title": "Frontend Developer", "location": "Vijayawada",
+         "url": "https://website.test/jobs/1", "contacts": [], "listingSkills": ["React", "CSS"]},
+        {"name": "Mail", "title": "Software Developer", "location": "Vijayawada",
+         "url": "https://mail.test/job", "contacts": [{"email": "careers@mail.test", "source": "https://mail.test/job"}],
+         "compensation": "₹8-12 LPA", "compensationSource": "https://mail.test/job", "listingSkills": ["Python"]},
+    ]
+    search = AsyncMock(return_value={"companies": rows})
+    monkeypatch.setattr("services.company_discovery.search_companies", search)
+    base = "/api/agent/campaigns/campaign"
+    result = client.post(base + "/discover").json()
+    assert result["searchDetails"] == {"emailResults": 1, "websiteResults": 1, "compensationResults": 1, "resumeSkillsUsed": 2}
+    assert result["companies"][0]["skillsMatches"] == ["Python"]
+    assert result["companies"][1]["skillsMatches"] == ["React"]
+    assert "private-example" not in str(result)
+    assert "listingSkills" not in str(result)
+    search.assert_awaited_once_with(role="Software Developer", locations=["Vijayawada"], goal="Job", include_trackers=True)
+    assert client.get(base + "/openings").json()["companies"] == result["companies"]
+    db.agent_campaigns.docs[0]["revision"] = 3
+    assert client.get(base + "/openings").json() is None

@@ -13,6 +13,9 @@ from pymongo import ReturnDocument
 
 from database import _get_db
 from routes.agent_mode import BatchSendInput, agent_user
+from services.campaign_state import (
+    campaign_revision, campaign_write_guard, confirm_campaign_write_guard, require_active_campaign,
+)
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Mode"])
 PREVIEW_MINUTES = 15
@@ -59,6 +62,8 @@ def _hash(batch: dict) -> str:
             "items", "selectedCount", "deferredCount",
         )
     }
+    if "campaignRevision" in batch:
+        value["campaignRevision"] = batch["campaignRevision"]
     value["expiresAt"] = _aware(batch["expiresAt"]).isoformat()
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
@@ -94,11 +99,12 @@ def _snapshot(draft: dict) -> dict:
     }
 
 
-async def _draft_for_batch(db, *, uid, campaign, draft_id, version, revision):
+async def _draft_for_batch(db, *, uid, campaign, draft_id, version, revision, campaign_version):
     draft = await db.agent_drafts.find_one({"_id": draft_id, "userId": uid, "campaign": campaign})
     if (
         not draft or not draft.get("publishedApplication") or not draft.get("recipientVerified")
         or draft.get("resumeVersion") != version or draft.get("revision") != revision
+        or int(draft.get("campaignRevision") or 0) != campaign_version
         or draft.get("status") not in ("Drafted", "Approved") or not draft.get("body") or not draft.get("subject")
     ):
         raise HTTPException(409, "A draft changed or was already sent. Refresh and review the batch again.")
@@ -108,15 +114,15 @@ async def _draft_for_batch(db, *, uid, campaign, draft_id, version, revision):
 @router.post("/campaigns/{campaign}/batches/preview", status_code=201)
 async def preview_batch(campaign: str, data: BatchSendInput, user=Depends(agent_user)):
     db, uid = _get_db(), user["uid"]
-    if not await db.agent_campaigns.find_one({"_id": campaign, "userId": uid}):
-        raise HTTPException(404, "Campaign not found.")
+    campaign_version = campaign_revision(await require_active_campaign(db, uid, campaign))
     if len({entry.id for entry in data.drafts}) != len(data.drafts):
         raise HTTPException(422, "Select distinct drafts.")
     meta = await _assert_sender_and_resume(uid, data.senderEmail, data.resumeVersion)
     snapshots = []
     for entry in data.drafts:
         snapshots.append(_snapshot(await _draft_for_batch(
-            db, uid=uid, campaign=campaign, draft_id=entry.id, version=data.resumeVersion, revision=entry.revision,
+            db, uid=uid, campaign=campaign, draft_id=entry.id, version=data.resumeVersion,
+            revision=entry.revision, campaign_version=campaign_version,
         )))
     if len({draft["recipient"].lower() for draft in snapshots}) != len(snapshots):
         raise HTTPException(422, "Two selected drafts use the same application email. Select only one.")
@@ -128,6 +134,7 @@ async def preview_batch(campaign: str, data: BatchSendInput, user=Depends(agent_
     expiry = now + timedelta(minutes=PREVIEW_MINUTES)
     row = {
         "_id": uuid4().hex, "userId": uid, "campaignId": campaign, "status": "previewed",
+        "campaignRevision": campaign_version,
         "senderEmail": data.senderEmail, "resumeVersion": data.resumeVersion, "resumeFileName": meta["fileName"],
         "createdAt": now, "expiresAt": expiry, "purgeAt": expiry + timedelta(hours=1),
         "items": send_now, "selectedCount": len(snapshots), "deferredCount": len(snapshots) - len(send_now),
@@ -137,6 +144,7 @@ async def preview_batch(campaign: str, data: BatchSendInput, user=Depends(agent_
     await db.agent_outreach_batches.insert_one(row)
     try:
         await _assert_sender_and_resume(uid, data.senderEmail, data.resumeVersion)
+        await require_active_campaign(db, uid, campaign, campaign_version)
     except HTTPException:
         # Do not leave a snapshot written concurrently after résumé cleanup.
         await db.agent_outreach_batches.delete_one({"_id": row["_id"], "userId": uid, "status": "previewed"})
@@ -151,6 +159,7 @@ async def approve_batch(batch_id: str, data: ApproveBatch, user=Depends(agent_us
     row = await db.agent_outreach_batches.find_one(key)
     if not row:
         raise HTTPException(404, "Batch not found.")
+    await require_active_campaign(db, uid, row["campaignId"])
     if not secrets.compare_digest(row.get("previewHash", ""), data.previewHash):
         raise HTTPException(409, "This preview changed. Review the batch again.")
     if row["status"] in ("approved", "running", "recovering", "completed", "partial", "blocked", "interrupted"):
@@ -167,19 +176,23 @@ async def approve_batch(batch_id: str, data: ApproveBatch, user=Depends(agent_us
     if capacity["remaining"] < len(row["items"]):
         raise HTTPException(409, "Available sending capacity changed. Review a new preview.")
     await _assert_sender_and_resume(uid, row["senderEmail"], row["resumeVersion"])
+    campaign_version = int(row.get("campaignRevision") or 0)
     for item in row["items"]:
         draft = await _draft_for_batch(
             db, uid=uid, campaign=row["campaignId"], draft_id=item["draftId"],
-            version=row["resumeVersion"], revision=item["revision"],
+            version=row["resumeVersion"], revision=item["revision"], campaign_version=campaign_version,
         )
         if _snapshot(draft) != item:
             raise HTTPException(409, "A draft changed. Review the batch again.")
-    updated = await db.agent_outreach_batches.find_one_and_update(
-        {**key, "status": "previewed", "previewHash": data.previewHash, "expiresAt": {"$gt": now}},
-        {"$set": {"status": "approved", "approvedAt": now, "executeBefore": now + timedelta(minutes=DISPATCH_MINUTES),
-                  "purgeAt": None}},
-        return_document=ReturnDocument.AFTER,
-    )
+    async with campaign_write_guard(db, uid, row["campaignId"], campaign_version) as held:
+        await confirm_campaign_write_guard(db, held)
+        approval_time = datetime.now(timezone.utc)
+        updated = await db.agent_outreach_batches.find_one_and_update(
+            {**key, "status": "previewed", "previewHash": data.previewHash, "expiresAt": {"$gt": approval_time}},
+            {"$set": {"status": "approved", "approvedAt": approval_time,
+                      "executeBefore": approval_time + timedelta(minutes=DISPATCH_MINUTES), "purgeAt": None}},
+            return_document=ReturnDocument.AFTER,
+        )
     if updated:
         return _present(updated)
     current = await db.agent_outreach_batches.find_one(key)
@@ -191,6 +204,7 @@ async def approve_batch(batch_id: str, data: ApproveBatch, user=Depends(agent_us
 @router.get("/campaigns/{campaign}/batches")
 async def batch_history(campaign: str, user=Depends(agent_user)):
     db, uid = _get_db(), user["uid"]
+    await require_active_campaign(db, uid, campaign)
     rows = await db.agent_outreach_batches.find(
         {"campaignId": campaign, "userId": uid, "status": {"$ne": "previewed"}}
     ).sort("createdAt", -1).to_list(20)

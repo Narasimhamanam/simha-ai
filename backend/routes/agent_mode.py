@@ -17,6 +17,9 @@ from pymongo import ReturnDocument
 from database import _get_db
 from routes.razorpay_billing import require_paid_plan
 from services.city_catalog import MAX_CITIES, normalize_locations
+from services.campaign_state import (
+    campaign_response, campaign_revision, get_active_campaign, require_active_campaign, require_current_draft_campaign,
+)
 
 
 # ── Shared Pro + rate-limit dependency ──────────────────────────────
@@ -222,19 +225,26 @@ async def create_campaign(data: Campaign, user=Depends(agent_user)):
     if not await db.agent_consent.find_one({"_id": user["uid"]}):
         raise HTTPException(409, "Review and accept outreach consent first.")
     now = datetime.now(timezone.utc)
-    row = {**data.model_dump(), "_id": uuid4().hex, "userId": user["uid"], "createdAt": now}
+    row = {**data.model_dump(), "_id": uuid4().hex, "userId": user["uid"], "createdAt": now, "revision": 0}
     await db.agent_campaigns.insert_one(row)
     return row
 
 
 @router.get("/campaigns")
 async def campaigns(user=Depends(agent_user)):
-    return await _get_db().agent_campaigns.find({"userId": user["uid"]}).sort("createdAt", -1).to_list(100)
+    rows = await _get_db().agent_campaigns.find({"userId": user["uid"], "archivedAt": None}).sort("createdAt", -1).to_list(100)
+    return [campaign_response(row) for row in rows]
 
 
 @router.get("/campaigns/{campaign}/drafts")
 async def drafts(campaign: str, user=Depends(agent_user)):
-    return await _get_db().agent_drafts.find({"userId": user["uid"], "campaign": campaign}).to_list(200)
+    db, uid = _get_db(), user["uid"]
+    row = await get_active_campaign(db, uid, campaign)
+    if not row:
+        return []
+    revision = campaign_revision(row)
+    found = await db.agent_drafts.find({"userId": uid, "campaign": campaign}).sort("createdAt", -1).to_list(200)
+    return [draft for draft in found if draft.get("status") == "Sent" or int(draft.get("campaignRevision") or 0) == revision]
 
 
 # ── Draft Generation ───────────────────────────────────────────────
@@ -247,9 +257,7 @@ async def generate_draft_ai(campaign: str, data: GenerateDraftInput, user=Depend
 async def _generate_draft_ai(campaign: str, data: GenerateDraftInput, user: dict, *, pinned_version: str | None = None):
     db = _get_db()
     uid = user["uid"]
-    camp = await db.agent_campaigns.find_one({"_id": campaign, "userId": uid})
-    if not camp:
-        raise HTTPException(404, "Campaign not found.")
+    camp = await require_active_campaign(db, uid, campaign)
 
     from services.resume import get_resume_text
     resume_text = (await get_resume_text(uid, expected_version=pinned_version)
@@ -281,8 +289,7 @@ async def _generate_draft_ai(campaign: str, data: GenerateDraftInput, user: dict
 async def create_draft(campaign: str, data: DraftInput, user=Depends(agent_user)):
     db = _get_db()
     uid = user["uid"]
-    if not await db.agent_campaigns.find_one({"_id": campaign, "userId": uid}):
-        raise HTTPException(404, "Campaign not found.")
+    camp = await require_active_campaign(db, uid, campaign)
     from services.send_queue import is_suppressed
     if await is_suppressed(uid, data.recipient):
         raise HTTPException(422, f"Recipient {data.recipient.strip().lower()} is on your suppression list.")
@@ -296,6 +303,7 @@ async def create_draft(campaign: str, data: DraftInput, user=Depends(agent_user)
         "resumeVersion": (meta or {}).get("attachmentVersion"),
         "_id": uuid4().hex,
         "campaign": campaign,
+        "campaignRevision": campaign_revision(camp),
         "userId": uid,
         "revision": 0,
         "status": "Drafted",
@@ -319,8 +327,13 @@ async def create_draft(campaign: str, data: DraftInput, user=Depends(agent_user)
 @router.post("/drafts/{identifier}/verify-recipient")
 async def verify_recipient(identifier: str, user=Depends(agent_user)):
     """Explicitly mark a draft's recipient as verified by the owner."""
-    result = await _get_db().agent_drafts.update_one(
-        {"_id": identifier, "userId": user["uid"], "status": {"$in": ["Drafted", "Approved"]}},
+    db, uid = _get_db(), user["uid"]
+    draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid})
+    if not draft:
+        raise HTTPException(404, "Draft not found.")
+    await require_current_draft_campaign(db, draft)
+    result = await db.agent_drafts.update_one(
+        {"_id": identifier, "userId": uid, "revision": draft.get("revision"), "status": {"$in": ["Drafted", "Approved"]}},
         {"$set": {"recipientVerified": True, "recipientVerifiedAt": datetime.now(timezone.utc)}},
     )
     if not result.matched_count:
@@ -340,6 +353,7 @@ async def review(identifier: str, data: Review, user=Depends(agent_user)):
     draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid})
     if not draft:
         raise HTTPException(404, "Draft not found.")
+    await require_current_draft_campaign(db, draft)
     if draft.get("publishedApplication") and data.recipient is not None and data.recipient != draft["recipient"]:
         raise HTTPException(422, "The published application recipient cannot be changed on this draft.")
     if draft.get("revision") != data.revision:
@@ -420,6 +434,7 @@ async def reapprove(identifier: str, data: ApprovalInput, user=Depends(agent_use
     draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid, "status": {"$in": ["Approved", "Drafted"]}})
     if not draft:
         raise HTTPException(404, "Draft not found.")
+    await require_current_draft_campaign(db, draft)
     if data.recipient != draft["recipient"] or not draft.get("recipientVerified"):
         raise HTTPException(422, "Verify the recipient before approving.")
     from services.send_queue import is_suppressed
@@ -523,6 +538,8 @@ async def create_calendar_event(data: CalendarEventInput, user=Depends(agent_use
 @router.get("/queue")
 async def get_queue_items(campaign: str = "", user=Depends(agent_user)):
     from services.send_queue import get_queue
+    if campaign and not await get_active_campaign(_get_db(), user["uid"], campaign):
+        return []
     return await get_queue(user["uid"], campaign or None)
 
 
@@ -533,6 +550,7 @@ async def send_draft(identifier: str, user=Depends(agent_user)):
     draft = await db.agent_drafts.find_one({"_id": identifier, "userId": user["uid"], "status": "Approved"})
     if not draft:
         raise HTTPException(404, "Approved draft not found.")
+    await require_current_draft_campaign(db, draft)
     if draft.get("publishedApplication"):
         raise HTTPException(409, "Review and send this draft from the résumé outreach batch.")
     if not draft.get("recipientVerified"):
@@ -556,7 +574,7 @@ async def send_draft(identifier: str, user=Depends(agent_user)):
         subject=draft["subject"],
         body=draft["body"],
         idempotency_key=f"draft:{identifier}:v{draft['revision']}",
-        metadata={"privacyResumeVersion": draft["resumeVersion"]} if draft.get("resumeVersion") else None,
+        metadata={"privacyResumeVersion": draft.get("resumeVersion"), "campaignRevision": int(draft.get("campaignRevision") or 0)},
     )
     if queued.get("duplicate"):
         return queued
@@ -645,6 +663,7 @@ async def create_follow_up_draft(identifier: str, data: FollowUpInput, user=Depe
     parent = await db.agent_drafts.find_one({"_id": identifier, "userId": uid})
     if not parent:
         raise HTTPException(404, "Source draft not found.")
+    camp = await require_current_draft_campaign(db, parent)
     version = parent.get("resumeVersion")
     if parent.get("resumeRedactedAt") or (version and not await db.agent_resumes.find_one(
         {"userId": uid, "attachmentVersion": version, "deletePending": {"$ne": True}}, {"_id": 1},
@@ -663,6 +682,7 @@ async def create_follow_up_draft(identifier: str, data: FollowUpInput, user=Depe
     follow_up = {
         "_id": uuid4().hex,
         "campaign": parent["campaign"],
+        "campaignRevision": campaign_revision(camp),
         "userId": uid,
         "parentDraftId": identifier,
         "resumeVersion": parent.get("resumeVersion"),
@@ -703,6 +723,7 @@ async def schedule_draft_send(identifier: str, data: ScheduleSendInput, user=Dep
     draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid, "status": "Approved"})
     if not draft:
         raise HTTPException(404, "Approved draft not found.")
+    await require_current_draft_campaign(db, draft)
     if draft.get("publishedApplication"):
         raise HTTPException(409, "Send this draft from the résumé outreach batch.")
     if not draft.get("recipientVerified"):
@@ -734,7 +755,7 @@ async def schedule_draft_send(identifier: str, data: ScheduleSendInput, user=Dep
         subject=draft["subject"],
         body=draft["body"],
         idempotency_key=f"sched:{identifier}:v{draft['revision']}",
-        metadata={"privacyResumeVersion": draft["resumeVersion"]} if draft.get("resumeVersion") else None,
+        metadata={"privacyResumeVersion": draft.get("resumeVersion"), "campaignRevision": int(draft.get("campaignRevision") or 0)},
         scheduled_for=scheduled_utc,
     )
 
@@ -777,9 +798,7 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     from services.send_queue import is_suppressed
 
     db, uid = _get_db(), user["uid"]
-    camp = await db.agent_campaigns.find_one({"_id": campaign, "userId": uid})
-    if not camp:
-        raise HTTPException(404, "Campaign not found.")
+    camp = await require_active_campaign(db, uid, campaign)
     meta = await get_resume_meta(uid)
     if not meta or not meta.get("attachmentVersion"):
         raise HTTPException(422, "Upload your résumé to make it available as an attachment.")
@@ -797,12 +816,15 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
         raise HTTPException(422, "The published application email is suppressed.")
     outreach_key = sha256(f"{campaign}:{listing['name']}".encode()).hexdigest()
     stem = f"{uid}:{outreach_key}:{meta['attachmentVersion']}"
+    if campaign_revision(camp):
+        stem += f":campaign-v{campaign_revision(camp)}"
     identifier = sha256(f"{stem}:{data.url}:{listing['title']}:{contact['email']}".encode()).hexdigest()
     key = {"_id": identifier, "userId": uid}
     prior = await db.agent_drafts.find_one(key)
     if prior:
         return prior
-    legacy_ids = [sha256(stem.encode()).hexdigest(), sha256(f"{stem}:{data.url}:{contact['email']}".encode()).hexdigest()]
+    legacy_ids = ([sha256(stem.encode()).hexdigest(), sha256(f"{stem}:{data.url}:{contact['email']}".encode()).hexdigest()]
+                  if campaign_revision(camp) == 0 else [])
     prior_versions = await db.agent_drafts.find({
         "_id": {"$in": legacy_ids}, "userId": uid, "recipient": contact["email"], "listingTitle": listing["title"],
     }).to_list(2)
@@ -816,6 +838,7 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     current = await get_resume_meta(uid)
     if not current or current.get("attachmentVersion") != meta["attachmentVersion"]:
         raise HTTPException(409, "The résumé changed during drafting. Try again.")
+    await require_active_campaign(db, uid, campaign, campaign_revision(camp))
     subject = " ".join(str(generated.get("subject") or "").split())[:200]
     if contact.get("includeRoleInSubject") and listing["title"].casefold() not in subject.casefold():
         subject = f"Application: {listing['title']}"[:200]
@@ -826,7 +849,8 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
         body += "\n\nMy résumé is attached for your review."
     now = datetime.now(timezone.utc)
     row = {
-        **key, "campaign": campaign, "company": listing["name"], "listingTitle": listing["title"],
+        **key, "campaign": campaign, "campaignRevision": campaign_revision(camp),
+        "company": listing["name"], "listingTitle": listing["title"],
         "recipient": contact["email"], "source": contact["source"], "listingUrl": listing["url"],
         "subject": subject, "body": body,
         "revision": 0, "status": "Drafted", "recipientVerified": True, "publishedApplication": True,

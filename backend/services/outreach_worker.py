@@ -10,6 +10,7 @@ from pymongo.errors import DuplicateKeyError
 
 from database import _get_db
 from services import send_queue
+from services.campaign_state import campaign_mutating, campaign_revision, get_active_campaign
 
 log = logging.getLogger(__name__)
 LEASE = timedelta(minutes=3)
@@ -44,6 +45,10 @@ async def _acquire_owner(db, uid, token):
 async def _heartbeat(db, batch, token):
     now = _now()
     if _utc(batch["executeBefore"]) <= now:
+        return False
+    campaign = await get_active_campaign(db, batch["userId"], batch["campaignId"])
+    if (not campaign or campaign_mutating(campaign, now)
+            or campaign_revision(campaign) != int(batch.get("campaignRevision") or 0)):
         return False
     owner = await db.agent_outreach_locks.update_one(
         {"_id": batch["userId"], "leaseToken": token, "leaseUntil": {"$gt": now}},
@@ -102,6 +107,9 @@ async def _expire_interrupted(db, batch):
 
 async def _run_approved(db, candidate):
     uid, identifier, token = candidate["userId"], candidate["_id"], uuid4().hex
+    campaign = await get_active_campaign(db, uid, candidate["campaignId"])
+    if campaign and campaign_mutating(campaign):
+        return None
     if not await _acquire_owner(db, uid, token):
         return None
     try:
@@ -119,7 +127,7 @@ async def _run_approved(db, candidate):
         results = []
         for item in batch["items"]:
             if not await live():
-                results.append(_result(item, "blocked", error="Approval window ended. Review again."))
+                results.append(_result(item, "blocked", error="The campaign changed or approval expired. Review again."))
                 continue
             try:
                 legacy_key = "discovery:" + item["outreachKey"]
@@ -135,6 +143,7 @@ async def _run_approved(db, candidate):
                     recipient=item["recipient"], subject=item["subject"], body=item["body"],
                     idempotency_key=scoped_key, outreach_batch_id=identifier,
                     metadata={"revision": item["revision"], "resumeVersion": batch["resumeVersion"],
+                              "campaignRevision": int(batch.get("campaignRevision") or 0),
                               "senderEmail": batch["senderEmail"]})
                 if queued.get("duplicate"):
                     result = {**queued, "error": "An earlier delivery exists. No new email was started."}

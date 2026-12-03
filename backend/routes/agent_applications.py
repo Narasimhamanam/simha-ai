@@ -9,6 +9,7 @@ from pymongo.errors import DuplicateKeyError
 
 from database import _get_db
 from routes.agent_mode import agent_user
+from services.campaign_state import campaign_revision, get_active_campaign
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Mode"])
 
@@ -27,10 +28,11 @@ def _opening_snapshot_key(uid: str, campaign: str) -> dict:
 @router.get("/campaigns/{campaign}/openings")
 async def saved_openings(campaign: str, user=Depends(agent_user)):
     db, uid = _get_db(), user["uid"]
-    if not await db.agent_campaigns.find_one({"_id": campaign, "userId": uid}):
+    camp = await get_active_campaign(db, uid, campaign)
+    if not camp:
         raise HTTPException(404, "Campaign not found.")
     row = await db.agent_opening_snapshots.find_one(_opening_snapshot_key(uid, campaign))
-    if not row:
+    if not row or row.get("campaignRevision", 0) != campaign_revision(camp):
         return None
     timestamp = row["observedAt"]
     return {**row["results"], "saved": True,
@@ -40,17 +42,40 @@ async def saved_openings(campaign: str, user=Depends(agent_user)):
 @router.post("/campaigns/{campaign}/discover")
 async def discover_campaign_openings(campaign: str, user=Depends(agent_user)):
     from services.company_discovery import search_companies
+    from services.job_research import enrich_matches
+    from services.resume import get_resume_text
 
     db, uid = _get_db(), user["uid"]
-    camp = await db.agent_campaigns.find_one({"_id": campaign, "userId": uid})
+    camp = await get_active_campaign(db, uid, campaign)
     if not camp:
         raise HTTPException(404, "Campaign not found.")
     result = await search_companies(role=camp["role"], locations=camp["locations"], goal=camp["goal"],
                                     include_trackers=True)
+    try:
+        resume_text = await get_resume_text(uid) or ""
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            resume_text = ""  # Missing encryption configuration must not prevent public job research.
+        else:
+            raise
+    companies, skills_used = enrich_matches(result["companies"], resume_text)
+    result = {**result, "companies": companies, "searchDetails": {
+        "emailResults": sum(bool(row.get("contacts")) for row in companies),
+        "websiteResults": sum(not row.get("contacts") for row in companies),
+        "compensationResults": sum(bool(row.get("compensation")) for row in companies),
+        "resumeSkillsUsed": skills_used,
+    }}
+    if companies and not result["searchDetails"]["emailResults"]:
+        result["message"] = (result.get("message", "") +
+            " None of these openings published an email for applications; use the employer links below.").strip()
+    latest = await get_active_campaign(db, uid, campaign)
+    revision = campaign_revision(camp)
+    if not latest or campaign_revision(latest) != revision:
+        raise HTTPException(409, "Campaign changed during research. Discover again for the new filters.")
     key = _opening_snapshot_key(uid, campaign)
     now = datetime.now(timezone.utc)
     now = now.replace(microsecond=(now.microsecond // 1000) * 1000)
-    fields = {"observedAt": now, "purgeAt": now + timedelta(days=7), "results": result}
+    fields = {"observedAt": now, "purgeAt": now + timedelta(days=7), "results": result, "campaignRevision": revision}
     try:
         await db.agent_opening_snapshots.update_one(key, {"$set": fields}, upsert=True)
     except DuplicateKeyError:
@@ -60,8 +85,11 @@ async def discover_campaign_openings(campaign: str, user=Depends(agent_user)):
 
 @router.get("/campaigns/{campaign}/website-applications")
 async def website_applications(campaign: str, user=Depends(agent_user)):
-    return await _get_db().agent_website_applications.find(
-        {"userId": user["uid"], "campaignId": campaign}, {"userId": 0}
+    db, uid = _get_db(), user["uid"]
+    if not await get_active_campaign(db, uid, campaign):
+        raise HTTPException(404, "Campaign not found.")
+    return await db.agent_website_applications.find(
+        {"userId": uid, "campaignId": campaign}, {"userId": 0}
     ).sort("appliedAt", -1).to_list(100)
 
 
@@ -70,7 +98,7 @@ async def mark_website_application(campaign: str, data: WebsiteApplication, user
     from services.company_discovery import search_companies
 
     db, uid = _get_db(), user["uid"]
-    camp = await db.agent_campaigns.find_one({"_id": campaign, "userId": uid})
+    camp = await get_active_campaign(db, uid, campaign)
     if not camp:
         raise HTTPException(404, "Campaign not found.")
     found = await search_companies(role=camp["role"], locations=camp["locations"], goal=camp["goal"], include_trackers=True)
@@ -93,8 +121,11 @@ async def mark_website_application(campaign: str, data: WebsiteApplication, user
 
 @router.delete("/campaigns/{campaign}/website-applications/{application}")
 async def undo_website_application(campaign: str, application: str, user=Depends(agent_user)):
-    result = await _get_db().agent_website_applications.delete_one(
-        {"_id": application, "userId": user["uid"], "campaignId": campaign}
+    db, uid = _get_db(), user["uid"]
+    if not await get_active_campaign(db, uid, campaign):
+        raise HTTPException(404, "Campaign not found.")
+    result = await db.agent_website_applications.delete_one(
+        {"_id": application, "userId": uid, "campaignId": campaign}
     )
     if not result.deleted_count:
         raise HTTPException(404, "Website application not found.")
