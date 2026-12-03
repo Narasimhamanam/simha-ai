@@ -192,3 +192,100 @@ def test_draft_avoids_negated_and_injected_evidence():
     guide = resume_tools.build_role_guide(opening, text)
     assert not any(item["lines"] for item in guide["evidence"])
     assert "Docker" not in guide["draft"]["body"] and "TensorFlow" not in guide["draft"]["body"]
+
+
+from test_agent_release_flow import api  # noqa: E402,F401
+
+
+def test_activating_exact_variant_is_owner_only_and_revokes_old_preview(api, monkeypatch):
+    from test_resume_privacy import _RetiringCollection
+
+    client, db, identity = api
+    db.agent_resume_variants = Variants()
+    db.agent_resumes = _RetiringCollection()
+    monkeypatch.setattr(resume_tools, "_get_db", lambda: db)
+    monkeypatch.setenv("AGENT_OUTREACH_WORKER_ENABLED", "true")
+    monkeypatch.setenv("AGENT_OUTREACH_WORKER_MODE", "inprocess")
+    sender = AsyncMock(side_effect=AssertionError("Selecting a résumé must not start delivery"))
+    monkeypatch.setattr("services.gmail_oauth.send_email", sender)
+    qa, second = "qa-user", "second-user"
+    original = tiny_pdf("Original active resume content compiled before a candidate switches.")
+    raw = tiny_pdf("Implemented a new Python project with validated evidence for the startup role.")
+    other_pdf = tiny_pdf("This separate candidate has a completely separate original PDF attachment.")
+    client.post("/api/agent/consent")
+    old = client.post("/api/agent/resume", files={"file": ("old.pdf", original, "application/pdf")}).json()
+    db.gmail_oauth.docs.append({"_id": "tokens:qa-user", "email": "sender@example.test"})
+    db.agent_campaigns.docs.append({"_id": "camp", "userId": qa, "role": "Developer",
+                                    "locations": ["Pune"], "goal": "Job"})
+    db.agent_drafts.docs.append({
+        "_id": "a" * 32, "userId": qa, "campaign": "camp", "company": "Sample", "revision": 0,
+        "recipientVerified": True, "publishedApplication": True, "status": "Drafted",
+        "resumeVersion": old["attachmentVersion"], "subject": "Old subject", "body": "Old private draft",
+        "recipient": "jobs@example.test",
+    })
+    pre = client.post("/api/agent/campaigns/camp/batches/preview", json={
+        "drafts": [{"id": "a" * 32, "revision": 0}],
+        "resumeVersion": old["attachmentVersion"], "senderEmail": "sender@example.test",
+    })
+    assert pre.status_code == 201, pre.text
+    batch = pre.json()
+    batch_path = f"/api/agent/batches/{batch['id']}"
+    assert client.get(batch_path + "/preview-resume").content == original
+    variant = client.post(ROOT + "/variants", data={"label": "Startup"},
+                          files={"file": ("startup.pdf", raw, "application/pdf")}).json()
+    path = f"{ROOT}/variants/{variant['version']}/activate"
+    payload = {"confirmed": True, "expectedActiveVersion": old["attachmentVersion"]}
+    assert client.post(path, json={"expectedActiveVersion": old["attachmentVersion"]}).status_code == 422
+    assert client.post(path, json={**payload, "confirmed": False}).status_code == 422
+
+    identity["uid"] = second
+    client.post("/api/agent/consent")
+    other = client.post("/api/agent/resume", files={"file": ("other.pdf", other_pdf, "application/pdf")}).json()
+    assert client.post(path, json={"confirmed": True, "expectedActiveVersion": other["attachmentVersion"]}).status_code == 404
+    assert client.get("/api/agent/resume").json()["attachmentVersion"] == other["attachmentVersion"]
+
+    identity["uid"] = qa
+    activated = client.post(path, json=payload)
+    assert activated.status_code == 200, activated.text
+    assert activated.headers["cache-control"] == "private, no-store"
+    active = activated.json()
+    assert active["fileName"] == "startup.pdf"
+    assert active["attachmentVersion"] not in {old["attachmentVersion"], variant["version"]}
+    from services.resume import get_resume_attachment
+    assert asyncio.run(get_resume_attachment(qa, active["attachmentVersion"]))[0] == raw
+    assert client.get(batch_path).json()["status"] == "cancelled"
+    assert client.get(batch_path + "/preview-resume").status_code == 409
+    assert client.post(batch_path + "/approve", json={"previewHash": batch["previewHash"]}).status_code == 409
+    assert client.post(path, json=payload).status_code == 409  # A confirmation in a stale browser tab.
+    assert client.get("/api/agent/resume").json()["attachmentVersion"] == active["attachmentVersion"]
+    db.agent_drafts.docs.append({
+        "_id": "b" * 32, "userId": qa, "campaign": "camp", "company": "Sample", "revision": 0,
+        "recipientVerified": True, "publishedApplication": True, "status": "Drafted",
+        "resumeVersion": active["attachmentVersion"], "subject": "New review", "body": "New draft",
+        "recipient": "jobs@example.test",
+    })
+    fresh = client.post("/api/agent/campaigns/camp/batches/preview", json={
+        "drafts": [{"id": "b" * 32, "revision": 0}],
+        "resumeVersion": active["attachmentVersion"], "senderEmail": "sender@example.test",
+    })
+    assert fresh.status_code == 201, fresh.text
+    assert client.get(f"/api/agent/batches/{fresh.json()['id']}/preview-resume").content == raw
+
+    assert client.delete(f"{ROOT}/variants/{variant['version']}").status_code == 200
+    assert asyncio.run(get_resume_attachment(qa, active["attachmentVersion"]))[0] == raw
+    assert asyncio.run(get_resume_attachment(second, other["attachmentVersion"]))[0] == other_pdf
+    sender.assert_not_awaited()
+
+
+def test_selected_variant_can_become_first_active_resume(api, monkeypatch):
+    client, db, _ = api
+    db.agent_resume_variants = Variants()
+    monkeypatch.setattr(resume_tools, "_get_db", lambda: db)
+    raw = tiny_pdf()
+    client.post("/api/agent/consent")
+    variant = client.post(ROOT + "/variants", data={"label": "First active"},
+                          files={"file": ("first.pdf", raw, "application/pdf")}).json()
+    path = f"{ROOT}/variants/{variant['version']}/activate"
+    result = client.post(path, json={"expectedActiveVersion": None, "confirmed": True})
+    assert result.status_code == 200, result.text
+    assert client.post(path, json={"expectedActiveVersion": None, "confirmed": True}).status_code == 409

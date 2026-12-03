@@ -64,6 +64,12 @@ class Collection:
             row.update(update.get("$set", {}))
             for key, value in update.get("$min", {}).items():
                 row[key] = min(row.get(key, value), value)
+            for key in update.get("$unset", {}):
+                row.pop(key, None)
+            for key, value in update.get("$push", {}).items():
+                values = row.get(key, [])
+                row[key] = (values + value["$each"])[value["$slice"]:]
+        return SimpleNamespace(matched_count=int(row is not None))
 
 
 @pytest.fixture
@@ -167,3 +173,57 @@ def test_export_primitives():
     assert spreadsheet_text("\ttext") == "'\ttext"
     assert spreadsheet_text("Safe") == "Safe"
     assert proof_csv([]).startswith("Company,Opening,Listing URL")
+
+
+def test_follow_up_scheduling_is_private_and_cleared_on_reply(configured):
+    client, db = configured
+    path = "/api/agent/tracker/email:mine"
+    foreign = "/api/agent/tracker/email:hidden/follow-up"
+    date = "2026-12-10T09:30:00+05:30"
+    assert client.put(foreign, json={"dueAt": date}).status_code == 404
+    assert client.put(path + "/follow-up", json={"dueAt": "2026-12-10T09:30:00"}).status_code == 422
+    assert client.put(path + "/follow-up", json={"dueAt": "2026-12-01T09:30:00Z"}).status_code == 422
+    result = client.put(path + "/follow-up", json={"dueAt": date})
+    assert result.status_code == 200
+    assert result.json()["followUpReminderAt"] == "2026-12-10T04:00:00+00:00"
+    assert result.headers["cache-control"] == "no-store"
+    reports = client.get("/api/agent/tracker").json()["applications"]
+    row = next(row for row in reports if row["id"] == "email:mine")
+    assert row["followUpReminderAt"] == "2026-12-10T04:00:00+00:00"
+    saved = client.patch(path, json={"stage": "replied"})
+    assert saved.status_code == 200
+    assert saved.json()["followUpReminderAt"] is None
+    assert saved.json()["suggestedFollowUpAt"] is None
+    assert "followUpReminderAt" not in db.agent_application_tracking.rows["email:mine"]
+    assert client.put(path + "/follow-up", json={"dueAt": date}).status_code == 409
+    assert db.agent_send_queue.rows["mine"]["status"] == "sent"
+
+
+def test_status_history_is_bounded_idempotent_and_separate_from_provenance(configured):
+    client, _ = configured
+    path = "/api/agent/tracker/portal:applied"
+    assert client.patch(path, json={"stage": "applied"}).status_code == 200
+    same = client.patch(path, json={"stage": "applied"}).json()
+    assert same["stageHistory"] == [{"from": None, "to": "applied", "at": "2026-12-03T00:00:00+00:00"}]
+    for _ in range(18):
+        assert client.patch(path, json={"stage": "interviewed"}).status_code == 200
+        assert client.patch(path, json={"stage": "offered"}).status_code == 200
+    last = client.patch(path, json={"stage": "replied"}).json()
+    assert len(last["stageHistory"]) == 20
+    assert last["stageHistory"][-1]["from"] == "offered"
+    assert last["stageHistory"][-1]["to"] == "replied"
+    assert last["deliveryStatus"] == "reported_applied_on_portal"
+
+
+def test_reminder_requires_application_and_can_be_cleared(configured):
+    client, _ = configured
+    result = client.post("/api/agent/tracker", json={"company": "Example", "title": "Developer"}).json()
+    path = "/api/agent/tracker/" + result["id"]
+    date = "2026-12-10T10:00:00Z"
+    assert result["stageHistory"][0]["to"] == "shortlisted"
+    assert client.put(path + "/follow-up", json={"dueAt": date}).status_code == 409
+    assert client.patch(path, json={"stage": "applied"}).json()["canSetFollowUp"]
+    assert client.put(path + "/follow-up", json={"dueAt": date}).status_code == 200
+    assert client.put(path + "/follow-up", json={"dueAt": None}).json()["followUpReminderAt"] is None
+    downloaded = client.get(path + "/proof.csv")
+    assert downloaded.status_code == 200 and "2026-12-10" not in downloaded.text

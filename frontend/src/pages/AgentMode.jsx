@@ -322,6 +322,17 @@ export default function AgentMode({ navigate, onReauth }) {
     }, "Résumé uploaded and text extracted.", "Uploading résumé…");
   }
 
+  function applyActivatedResume(meta) {
+    setResumeMeta(meta);
+    setSelectedDrafts([]);
+    setOutreachError("");
+    if (selected) {
+      if (batchReview) setInvalidPreview(true);
+      setCampaignReload((version) => version + 1);
+      void refreshAfterBatch(selected);
+    }
+  }
+
   function handleResumeDelete() {
     run(async () => {
       await API.delete("/api/agent/resume");
@@ -1971,7 +1982,10 @@ export default function AgentMode({ navigate, onReauth }) {
                   )}
                 </section>
 
-                <AgentResumeTools campaignId={selected} openings={discovery?.companies ?? []} activeResumeKey={resumeMeta?.attachmentVersion || resumeMeta?.id || ""} />
+                <AgentResumeTools campaignId={selected} openings={discovery?.companies ?? []}
+                  activeResumeKey={resumeMeta?.attachmentVersion || resumeMeta?.id || ""}
+                  activeResumeVersion={resumeMeta?.attachmentVersion ?? null} workspaceBusy={busy}
+                  onActiveResumeChanged={applyActivatedResume} />
                 <AgentApplicationTracker campaigns={campaigns} onReviewCampaign={selectCampaign} />
 
                 {/* 5. Templates & Recipient Suppression */}

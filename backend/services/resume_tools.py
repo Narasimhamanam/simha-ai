@@ -2,6 +2,7 @@
 import asyncio
 import datetime as dt
 import hashlib
+import io
 import re
 from pathlib import PurePosixPath
 from uuid import uuid4
@@ -9,11 +10,14 @@ from uuid import uuid4
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, UploadFile
 from pymongo.errors import DuplicateKeyError
+from starlette.datastructures import Headers
 
 from database import _get_db
 from services.draft_generator import redact_contact_details
 from services.job_research import find_skills
-from services.resume import MAX_RESUME_BYTES, _cipher, _extract_text, _validate_file, get_resume_meta, get_resume_text
+from services.resume import (
+    MAX_RESUME_BYTES, _cipher, _extract_text, _validate_file, get_resume_meta, get_resume_text, upload_resume,
+)
 
 MAX_VARIANTS = 4
 _FIELDS = {
@@ -62,6 +66,16 @@ async def list_variants(uid: str) -> list[dict]:
     return [_public(row) for row in rows]
 
 
+def _pdf_filename(value: str) -> str:
+    basename = PurePosixPath(value.replace("\\", "/")).name
+    name = "".join(char for char in basename if char.isprintable())
+    if not name:
+        return "resume.pdf"
+    if name.casefold().endswith(".pdf"):
+        return name[:-4][:176] + name[-4:]
+    return name[:176] + ".pdf"
+
+
 async def upload_variant(uid: str, label: str, file: UploadFile) -> dict:
     label = " ".join(label.split())
     if not 1 <= len(label) <= 80:
@@ -76,8 +90,7 @@ async def upload_variant(uid: str, label: str, file: UploadFile) -> dict:
     encrypted_file, encrypted_text = await asyncio.to_thread(
         lambda: (cipher.encrypt(raw), cipher.encrypt(extracted.encode("utf-8")))
     )
-    filename = PurePosixPath((file.filename or "").replace("\\", "/")).name
-    filename = "".join(char for char in filename if char.isprintable())[:180] or "resume.pdf"
+    filename = _pdf_filename(file.filename or "")
     version = uuid4().hex  # Unique on every upload; slot reuse cannot affect existing URLs.
     row = {"userId": uid, "label": label, "fileName": filename, "fileSize": len(raw),
            "format": "pdf", "uploadedAt": dt.datetime.now(dt.timezone.utc), "version": version,
@@ -105,6 +118,16 @@ async def _variant(uid: str, version: str, field: str) -> tuple[dict, bytes]:
 
 async def get_variant_file(uid: str, version: str) -> tuple[dict, bytes]:
     return await _variant(uid, version, "encryptedFile")
+
+
+async def activate_variant(uid: str, version: str, *, expected_active_version: str | None) -> dict:
+    row, raw = await get_variant_file(uid, version)
+    # Reuse active upload's encryption, attachment versioning, and retirement.
+    # Never re-point an existing approval at file bytes the user has not reviewed.
+    with io.BytesIO(raw) as payload:
+        upload = UploadFile(filename=_pdf_filename(row["fileName"]), file=payload,
+                            headers=Headers({"content-type": "application/pdf"}))
+        return await upload_resume(upload, uid, expected_active_version=expected_active_version)
 
 
 async def delete_variant(uid: str, version: str):

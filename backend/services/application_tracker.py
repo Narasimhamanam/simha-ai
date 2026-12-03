@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 SOURCE_LIMIT = 200
 FOLLOW_UP_DAYS = 7
+STAGE_HISTORY_LIMIT = 20
+FOLLOW_UP_ALLOWED_STAGES = {None, "applied"}
 MANUAL_STAGES = {
     "shortlisted", "applied", "replied", "interviewed", "rejected", "offered",
 }
@@ -108,11 +110,19 @@ def present_record(base, override, now):
     base = dict(base)
     stage = override.get("stage")
     base["manualStage"] = stage if stage in MANUAL_STAGES else None
-    base["stageUpdatedAt"] = aware(override.get("updatedAt")) if base["manualStage"] else None
+    base["stageUpdatedAt"] = aware(override.get("stageUpdatedAt") or override.get("updatedAt")) if base["manualStage"] else None
+    history = override.get("stageHistory") or []
+    base["stageHistory"] = [
+        {"from": change.get("from"), "to": change["to"], "at": aware(change.get("at"))}
+        for change in history[-STAGE_HISTORY_LIMIT:]
+        if isinstance(change, dict) and change.get("to") in MANUAL_STAGES
+    ]
     base["manualAppliedAt"] = aware(override.get("manualAppliedAt"))
     if not base["appliedAt"]:
         base["appliedAt"] = base["manualAppliedAt"]
-    if base["appliedAt"] and base["manualStage"] in {None, "applied"}:
+    base["canSetFollowUp"] = bool(base["appliedAt"] and base["manualStage"] in FOLLOW_UP_ALLOWED_STAGES)
+    base["followUpReminderAt"] = aware(override.get("followUpReminderAt")) if base["canSetFollowUp"] else None
+    if base["canSetFollowUp"]:
         due = base["appliedAt"] + timedelta(days=FOLLOW_UP_DAYS)
         base["suggestedFollowUpAt"] = due
         base["followUpDue"] = due <= now

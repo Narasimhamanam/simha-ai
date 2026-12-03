@@ -94,6 +94,8 @@ function Evidence({ item }) {
 
 export default function AgentJobPreferences({ onUseSearch }) {
   const [open, setOpen] = useState(false);
+  const [jobAlerts, setJobAlerts] = useState(null);
+  const [alertsError, setAlertsError] = useState("");
   const [workspace, setWorkspace] = useState(null);
   const [profile, setProfile] = useState(BLANK_PROFILE);
   const [searchForm, setSearchForm] = useState(null);
@@ -107,6 +109,16 @@ export default function AgentJobPreferences({ onUseSearch }) {
   const apply = useCallback((data) => {
     setWorkspace(data);
     setProfile(data.profile);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    API.get(BASE + "/alerts", { signal: controller.signal, skipRetry: true }).then(({ data }) => {
+      if (!controller.signal.aborted) setJobAlerts(data);
+    }).catch(() => {
+      if (!controller.signal.aborted) setAlertsError("Could not check your in-app job alerts.");
+    });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -184,15 +196,80 @@ export default function AgentJobPreferences({ onUseSearch }) {
     const { data } = await API.get(BASE + "/shortlist", { params: selected ? { search: selected } : {} });
     setDigest(data);
   });
+  const reloadAlerts = async () => {
+    const { data } = await API.get(BASE + "/alerts", { skipRetry: true });
+    setJobAlerts(data);
+    setAlertsError("");
+  };
+  const changeAlerts = (enabled) => run("alert-preference", async () => {
+    await API.put(BASE + "/alerts", { enabled }, { skipRetry: true });
+    setJobAlerts({ enabled, notices: [] });
+    setAlertsError("");
+    setNotice(enabled ? "In-app job alerts are on." : "In-app job alerts are off.");
+    if (enabled) {
+      try {
+        await reloadAlerts();
+      } catch {
+        setAlertsError("Alerts are on, but the current notices could not load.");
+      }
+    }
+  });
+  const dismissAlert = (id) => run("dismiss-alert", async () => {
+    const { data } = await API.post(BASE + "/alerts/dismiss", { ids: [id] }, { skipRetry: true });
+    setJobAlerts((value) => ({ ...value, notices: value.notices.filter((item) => !data.dismissed.includes(item.id)) }));
+    setNotice("In-app job alert dismissed.");
+  });
   const current = workspace?.searches.find((item) => item.id === selected);
   const numeric = (field) => (event) => setProfile((last) => ({ ...last, [field]: event.target.value === "" ? null : Number(event.target.value) }));
 
   return (
-    <details className="rounded-2xl border border-[var(--border)] p-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-xl font-semibold">Job profile, saved searches & daily shortlist</summary>
-      <div className="mt-4 space-y-4">
+    <section className="space-y-3" aria-label="Job preferences and workspace alerts">
+      {jobAlerts?.enabled && jobAlerts.notices.length > 0 && (
+        <aside className="space-y-2 rounded-xl border border-[var(--border)] p-3" aria-label="In-app job alerts">
+          <h3 className="font-semibold">In-app job alerts ({jobAlerts.notices.length})</h3>
+          <p className="text-sm text-[var(--muted)]">From your recently saved, verified openings. Check the employer before applying.</p>
+          <ul className="space-y-2">
+            {jobAlerts.notices.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <div>
+                  <a className="font-medium underline" href={item.url} target="_blank" rel="noreferrer">{item.title}</a>
+                  {" · "}{item.company}
+                  {item.applicationDeadline
+                    ? <> · Published deadline: <time dateTime={item.applicationDeadline}>{item.applicationDeadline}</time></>
+                    : <> · Recently seen</>}
+                </div>
+                <button type="button" className={BUTTON} disabled={!!busy}
+                  aria-label={`Dismiss alert for ${item.title} at ${item.company}`} onClick={() => dismissAlert(item.id)}>Dismiss</button>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      )}
+      <p className="sr-only" role="status">{notice}</p>
+      {error && busy === "" && !open && <p role="alert" className="text-sm">{error}</p>}
+      <details className="rounded-2xl border border-[var(--border)] p-4" onToggle={(event) => {
+        if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
+      }}>
+        <summary className="cursor-pointer text-xl font-semibold">Job profile, saved searches & daily shortlist</summary>
+        <div className="mt-4 space-y-4">
+          <fieldset className="space-y-2" disabled={!!busy}>
+            <legend className="font-semibold">Workspace job alerts</legend>
+            <p className="text-sm text-[var(--muted)]">Optional. Check up to six notices when you open Agent Mode. Uses your default profile filters and campaign results already seen in the last 24 hours. No scheduled searches, email or push notifications.</p>
+            {alertsError && <p role="alert" className="text-sm">{alertsError}</p>}
+            {jobAlerts ? <>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={jobAlerts.enabled} onChange={(event) => changeAlerts(event.target.checked)} />
+                Show job and deadline notices in Agent Mode
+              </label>
+              {jobAlerts.enabled && <>
+                <button type="button" className={BUTTON} onClick={() => run("reload-alerts", reloadAlerts)}>Refresh in-app alerts</button>
+                {jobAlerts.notices.length === 0 && !alertsError && <p className="text-sm">No unread notices in your recent results.</p>}
+              </>}
+            </> : !alertsError && <p className="text-sm">Checking your alert preference…</p>}
+            {alertsError && <button type="button" className={BUTTON} onClick={() => run("reload-alerts", reloadAlerts)}>Try checking alerts again</button>}
+          </fieldset>
         {error && <p role="alert" className="text-sm">{error}</p>}
-        {notice && <p role="status" className="text-sm">{notice}</p>}
+        {notice && <p className="text-sm">{notice}</p>}
         {!workspace && !error && <p role="status">Loading saved job preferences…</p>}
         {error && <button type="button" className={BUTTON} disabled={!!busy} onClick={refresh}>Reload saved preferences</button>}
         {workspace && <>
@@ -257,7 +334,7 @@ export default function AgentJobPreferences({ onUseSearch }) {
           </form>}
 
           <div className="space-y-2">
-            <p className="text-sm text-[var(--muted)]">The shortlist uses official openings seen in your recent campaign searches, not a new web search. Deadlines are shown only when published. This does not send alerts, emails, or applications.</p>
+            <p className="text-sm text-[var(--muted)]">The shortlist uses official openings seen in your recent campaign searches, not a new web search. Deadlines are shown only when published. Opening the shortlist does not send anything.</p>
             <button type="button" className="btn-primary" disabled={!!busy} onClick={showDigest}>
               {busy === "digest" ? "Checking saved openings…" : "Show my shortlist & upcoming deadlines"}
             </button>
@@ -278,7 +355,8 @@ export default function AgentJobPreferences({ onUseSearch }) {
             </>}
           </div>
         </>}
-      </div>
-    </details>
+        </div>
+      </details>
+    </section>
   );
 }
