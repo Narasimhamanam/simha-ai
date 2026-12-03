@@ -3,6 +3,34 @@ import API from "../services/api";
 import CityMultiSelect from "../components/CityMultiSelect";
 import { MAX_EMAIL_BATCH, prepareBatch, splitDiscoveryResults, toggleBatchSelection } from "../services/agentBatch";
 
+import AgentBatchStatus from "../components/AgentBatchStatus";
+import {
+  canApprovePreview, findWebsiteApplication, isBatchInProgress, listingKey, listingTitle,
+  mostRelevantBatch, normalizeWebsiteApplications, parseAgentTimestamp, readTabValue, writeTabValue,
+} from "../services/persistedAgentBatches";
+
+const CAMPAIGN_STORAGE = "simha-agent-selected-campaign";
+const uncertainBatchKey = (id) => `simha-agent-unconfirmed-batch:${id}`;
+const campaignPreviewKey = (id) => `simha-agent-preview:${id}`;
+const invalidPreviewKey = (id) => `simha-agent-invalid-preview:${id}`;
+
+async function loadSavedBatch(campaign, options = {}) {
+  const { data } = await API.get(`/api/agent/campaigns/${campaign}/batches`, options);
+  const latest = mostRelevantBatch(data);
+  const pendingId = readTabValue(campaignPreviewKey(campaign));
+  const batchId = isBatchInProgress(latest) ? latest.id : pendingId || latest?.id;
+  if (!batchId) return null;
+  try {
+    return (await API.get(`/api/agent/batches/${batchId}`, options)).data;
+  } catch (error) {
+    if (pendingId === batchId && error?.response?.status === 404) {
+      writeTabValue(campaignPreviewKey(campaign), "");
+      return latest;
+    }
+    throw error;
+  }
+}
+
 const OAUTH_QUERY_KEYS = [
   "oauth", "code", "state", "scope", "authuser",
   "prompt", "error", "error_description", "hd", "iss", "session_state",
@@ -47,8 +75,17 @@ export default function AgentMode({ navigate, onReauth }) {
   const [discovery, setDiscovery] = useState(null);
   const [selectedListings, setSelectedListings] = useState([]);
   const [selectedDrafts, setSelectedDrafts] = useState([]);
-  const [batchReview, setBatchReview] = useState(null);
-  const [batchResults, setBatchResults] = useState([]);
+  const [persistedBatch, setPersistedBatch] = useState(null);
+  const [batchUncertain, setBatchUncertain] = useState(false);
+  const [batchRefreshError, setBatchRefreshError] = useState("");
+  const [loadedBatchCampaign, setLoadedBatchCampaign] = useState("");
+  const [invalidPreview, setInvalidPreview] = useState(false);
+  const [websiteApplications, setWebsiteApplications] = useState([]);
+  const [applicationsLoadError, setApplicationsLoadError] = useState("");
+  const [loadedApplicationsCampaign, setLoadedApplicationsCampaign] = useState("");
+  const approvalInFlight = useRef(false);
+  const batchReview = persistedBatch?.status === "previewed";
+  const batchInProgress = isBatchInProgress(persistedBatch);
   const [prepareProgress, setPrepareProgress] = useState(null);
   const [draftForm, setDraftForm] = useState({
     company: "",
@@ -91,8 +128,26 @@ export default function AgentMode({ navigate, onReauth }) {
       API.get("/api/agent/templates", { signal }),
     ]);
     if (signal.aborted) return;
-    if (results[0].status === "fulfilled") setCampaigns(results[0].value.data || []);
-    if (results[1].status === "fulfilled") setQueue(results[1].value.data || []);
+    if (results[0].status === "fulfilled") {
+      const availableCampaigns = results[0].value.data || [];
+      setCampaigns(availableCampaigns);
+      const saved = readTabValue(CAMPAIGN_STORAGE);
+      if (saved && availableCampaigns.some((campaign) => campaign._id === saved)) {
+        const [draftResponse, queueResponse] = await Promise.allSettled([
+          API.get(`/api/agent/campaigns/${saved}/drafts`, { signal }),
+          API.get("/api/agent/queue", { params: { campaign: saved }, signal }),
+        ]);
+        if (signal.aborted) return;
+        setSelected(saved);
+        if (draftResponse.status === "fulfilled") setDrafts(draftResponse.value.data || []);
+        if (queueResponse.status === "fulfilled") setQueue(queueResponse.value.data || []);
+        else if (results[1].status === "fulfilled") setQueue(results[1].value.data || []);
+      } else if (results[1].status === "fulfilled") {
+        setQueue(results[1].value.data || []);
+      }
+    } else if (results[1].status === "fulfilled") {
+      setQueue(results[1].value.data || []);
+    }
     if (results[2].status === "fulfilled") setSuppressions(results[2].value.data || []);
     if (results[3].status === "fulfilled") setTemplates(results[3].value.data || []);
     if (results.slice(0, 2).some((result) => result.status === "rejected")) {
@@ -202,7 +257,6 @@ export default function AgentMode({ navigate, onReauth }) {
         headers: { "Content-Type": "multipart/form-data" },
       });
       setResumeMeta(data);
-      setBatchReview(null);
       setSelectedDrafts([]);
     }, "Résumé uploaded and text extracted.");
   }
@@ -211,7 +265,6 @@ export default function AgentMode({ navigate, onReauth }) {
     run(async () => {
       await API.delete("/api/agent/resume");
       setResumeMeta(null);
-      setBatchReview(null);
       setSelectedDrafts([]);
     }, "Résumé deleted.");
   }
@@ -233,6 +286,7 @@ export default function AgentMode({ navigate, onReauth }) {
       resetBatch();
       setDrafts([]);
       setQueue([]);
+      writeTabValue(CAMPAIGN_STORAGE, data._id);
       setSelected(data._id);
       formEl.reset();
       setCampaignCities([]);
@@ -241,6 +295,7 @@ export default function AgentMode({ navigate, onReauth }) {
   }
 
   async function selectCampaign(campaignId) {
+    if (busy) return;
     run(async () => {
       const [draftsRes, queueRes] = await Promise.all([
         API.get(`/api/agent/campaigns/${campaignId}/drafts`),
@@ -249,6 +304,7 @@ export default function AgentMode({ navigate, onReauth }) {
       setDrafts(draftsRes.data || []);
       setQueue(queueRes.data || []);
       if (campaignId !== selected) resetBatch();
+      writeTabValue(CAMPAIGN_STORAGE, campaignId);
       setSelected(campaignId);
     });
   }
@@ -257,8 +313,14 @@ export default function AgentMode({ navigate, onReauth }) {
     setDiscovery(null);
     setSelectedListings([]);
     setSelectedDrafts([]);
-    setBatchReview(null);
-    setBatchResults([]);
+    setPersistedBatch(null);
+    setBatchUncertain(false);
+    setInvalidPreview(false);
+    setLoadedBatchCampaign("");
+    setBatchRefreshError("");
+    setWebsiteApplications([]);
+    setApplicationsLoadError("");
+    setLoadedApplicationsCampaign("");
   }
 
   function toggleSelection(setter, key) {
@@ -266,14 +328,15 @@ export default function AgentMode({ navigate, onReauth }) {
   }
 
   function handlePrepareBatch() {
-    const listings = emailListings.filter((item) => selectedListings.includes(item.url)).slice(0, MAX_EMAIL_BATCH);
+    const listings = emailListings.filter((item) => selectedListings.includes(listingKey(item))).slice(0, MAX_EMAIL_BATCH);
     if (!listings.length || busy || batchReview || !resumeMeta?.attachmentVersion) return;
     run(async () => {
       setPrepareProgress({ finished: 0, total: listings.length });
       let responses;
       try {
         responses = await prepareBatch(listings,
-          ({ url }) => API.post(`/api/agent/campaigns/${selected}/discovery-drafts`, { url }, { timeout: 90000 }),
+          (listing) => API.post(`/api/agent/campaigns/${selected}/discovery-drafts`,
+            { url: listing.url, listingTitle: listingTitle(listing) || undefined }, { timeout: 90000 }),
           (finished, total) => setPrepareProgress({ finished, total }),
         );
       } finally {
@@ -284,10 +347,15 @@ export default function AgentMode({ navigate, onReauth }) {
       ))).values()];
       const ready = prepared.filter((draft) => ["Drafted", "Approved"].includes(draft.status));
       setDrafts((items) => [...items.filter((item) => !prepared.some((draft) => item._id === draft._id)), ...prepared]);
-      setSelectedDrafts(ready.map((draft) => draft._id));
-      setSelectedListings(listings.filter((_, index) => responses[index].status === "rejected").map(({ url }) => url));
-      setBatchReview(null);
-      setStatusMsg(`${ready.length} draft(s) ready to review. No email sent.`);
+      const recipients = new Set();
+      setSelectedDrafts(ready.flatMap((draft) => {
+        const recipient = draft.recipient?.toLowerCase();
+        if (!recipient || recipients.has(recipient)) return [];
+        recipients.add(recipient);
+        return [draft._id];
+      }));
+      setSelectedListings(listings.filter((_, index) => responses[index].status === "rejected").map(listingKey));
+      setStatusMsg(`${ready.length} draft(s) ready to review. No email sent.${ready.length > recipients.size ? " Choose just one draft per recipient for this batch." : ""}`);
       const errors = responses.flatMap((result, index) => {
         if (result.status === "fulfilled") return [];
         const detail = result.reason?.response?.data?.detail;
@@ -297,49 +365,207 @@ export default function AgentMode({ navigate, onReauth }) {
     });
   }
 
-  function handleSendBatch() {
-    if (!batchReview || busy || !gmailUsable || !gmailEmail || gmailEmail !== batchReview.senderEmail
-      || resumeMeta?.attachmentVersion !== batchReview.resumeVersion
-      || !batchReview.drafts.length || batchReview.drafts.length > MAX_EMAIL_BATCH) return;
-    run(async () => {
-      let response;
-      try {
-        response = await API.post(`/api/agent/campaigns/${selected}/send-batch`, {
-          drafts: batchReview.drafts.map((draft) => ({ id: draft._id, revision: draft.revision })),
-          resumeVersion: batchReview.resumeVersion,
-          senderEmail: batchReview.senderEmail,
-        }, { timeout: 150000 });
-      } finally {
-        setBatchReview(null);
-        setSelectedDrafts([]);
-        const [d, q, h] = await Promise.allSettled([
-          API.get(`/api/agent/campaigns/${selected}/drafts`),
-          API.get(`/api/agent/queue?campaign=${encodeURIComponent(selected)}`),
-          API.get("/api/agent/home"),
-        ]);
-        if (d.status === "fulfilled") setDrafts(d.value.data || []);
-        if (q.status === "fulfilled") setQueue(q.value.data || []);
-        if (h.status === "fulfilled") {
-          setGmailConnected(Boolean(h.value.data.gmailConnected));
-          setGmailEmail(h.value.data.gmailEmail || "");
-          setDailyCap({ used: h.value.data.dailyUsed, limit: h.value.data.dailyLimit });
-        }
+  const applySavedBatch = useCallback((batch) => {
+    setPersistedBatch(batch);
+    const unconfirmed = batch?.status === "previewed" && Boolean(readTabValue(uncertainBatchKey(batch.id)));
+    setBatchUncertain(Boolean(unconfirmed));
+    setInvalidPreview(Boolean(batch?.status === "previewed" && readTabValue(invalidPreviewKey(batch.id))));
+    if (batch?.id && batch.status !== "previewed") {
+      writeTabValue(uncertainBatchKey(batch.id), "");
+      writeTabValue(invalidPreviewKey(batch.id), "");
+      if (batch.campaignId && readTabValue(campaignPreviewKey(batch.campaignId)) === batch.id) {
+        writeTabValue(campaignPreviewKey(batch.campaignId), "");
       }
-      setBatchResults(response.data.results || []);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!selected) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    loadSavedBatch(selected, { signal }).then((batch) => {
+      if (signal.aborted) return;
+      setLoadedBatchCampaign(selected);
+      applySavedBatch(batch);
+    }).catch(() => {
+      if (!signal.aborted) setBatchRefreshError("Could not load saved batches. Refresh before approving a new batch.");
     });
+    API.get(`/api/agent/campaigns/${selected}/openings`, { signal }).then(({ data }) => {
+      if (!signal.aborted && data) setDiscovery((current) => current || data);
+    }).catch(() => { /* Discovery still works with a fresh search. */ });
+    API.get(`/api/agent/campaigns/${selected}/website-applications`, { signal }).then(({ data }) => {
+      if (!signal.aborted) {
+        setWebsiteApplications(normalizeWebsiteApplications(data));
+        setLoadedApplicationsCampaign(selected);
+      }
+    }).catch(() => {
+      if (!signal.aborted) setApplicationsLoadError("Could not load your application history. Refresh to try again.");
+    });
+    return () => controller.abort();
+  }, [selected, applySavedBatch]);
+
+  const refreshAfterBatch = useCallback(async (campaignId, signal) => {
+    const [d, q, h] = await Promise.allSettled([
+      API.get(`/api/agent/campaigns/${campaignId}/drafts`, { signal }),
+      API.get("/api/agent/queue", { params: { campaign: campaignId }, signal }),
+      API.get("/api/agent/home", { signal }),
+    ]);
+    if (signal?.aborted) return;
+    if (d.status === "fulfilled") setDrafts(d.value.data || []);
+    if (q.status === "fulfilled") setQueue(q.value.data || []);
+    if (h.status === "fulfilled") {
+      setGmailConnected(Boolean(h.value.data.gmailConnected));
+      setGmailEmail(h.value.data.gmailEmail || "");
+      setDailyCap({ used: h.value.data.dailyUsed || 0, limit: h.value.data.dailyLimit || 25 });
+    }
+  }, []);
+
+  const pollingBatchId = batchInProgress ? persistedBatch.id : "";
+  useEffect(() => {
+    if (!pollingBatchId || !selected || busy) return;
+    const controller = new AbortController();
+    let timer;
+    const poll = async () => {
+      const { signal } = controller;
+      try {
+        const { data } = await API.get(`/api/agent/batches/${pollingBatchId}`, { signal, timeout: 8000 });
+        if (signal.aborted) return;
+        setBatchRefreshError("");
+        if (!isBatchInProgress(data)) {
+          // Refresh the campaign before changing the status that stops this poll.
+          await refreshAfterBatch(selected, signal);
+          if (signal.aborted) return;
+        }
+        applySavedBatch(data);
+        if (!isBatchInProgress(data)) return;
+      } catch {
+        if (signal.aborted) return;
+        setBatchRefreshError("Could not refresh status. The approved batch may still be running.");
+      }
+      if (!signal.aborted) timer = setTimeout(poll, 3000);
+    };
+    timer = setTimeout(poll, 2500);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [selected, pollingBatchId, busy, applySavedBatch, refreshAfterBatch]);
+
+  function handleBatchPreview() {
+    if (busy || batchReview || batchInProgress || batchRefreshError || loadedBatchCampaign !== selected || !gmailUsable || !gmailEmail
+      || !resumeMeta?.attachmentVersion || !reviewedDrafts.length) return;
+    run(async () => {
+      const { data } = await API.post(`/api/agent/campaigns/${selected}/batches/preview`, {
+        drafts: reviewedDrafts.map((draft) => ({ id: draft._id, revision: draft.revision })),
+        resumeVersion: resumeMeta.attachmentVersion,
+        senderEmail: gmailEmail,
+      }, { skipRetry: true });
+      writeTabValue(campaignPreviewKey(selected), data.id);
+      applySavedBatch(data);
+    });
+  }
+
+  function handleApproveBatch() {
+    const batch = persistedBatch;
+    if (busy || approvalInFlight.current || capacityChanged || invalidPreview || batchRefreshError || !canApprovePreview(batch, {
+      gmailUsable, gmailEmail, attachmentVersion: resumeMeta?.attachmentVersion, uncertain: batchUncertain,
+    })) return;
+    approvalInFlight.current = true;
+    // A lost response doesn't prove the server failed to approve. Persist the guard across reloads.
+    writeTabValue(uncertainBatchKey(batch.id), "1");
+    run(async () => {
+      try {
+        const { data } = await API.post(`/api/agent/batches/${batch.id}/approve`,
+          { previewHash: batch.previewHash }, { timeout: 15000, skipRetry: true });
+        if (data.status !== "previewed") writeTabValue(campaignPreviewKey(selected), "");
+        applySavedBatch(data);
+        if (!isBatchInProgress(data)) await refreshAfterBatch(selected);
+      } catch (approvalError) {
+        const status = approvalError?.response?.status;
+        const detail = approvalError?.response?.data?.detail;
+        if (status && status !== 408 && (status < 500 || (status === 503 && typeof detail === "string" && detail.includes("Batch delivery is paused")))) {
+          writeTabValue(uncertainBatchKey(batch.id), "");
+        } else {
+          setBatchUncertain(true);
+        }
+        if (status === 409 || status === 429) {
+          writeTabValue(invalidPreviewKey(batch.id), "1");
+          setInvalidPreview(true);
+        }
+        try {
+          const { data } = await API.get(`/api/agent/batches/${batch.id}`, { timeout: 8000 });
+          applySavedBatch(data);
+          if (data.status !== "previewed" && !isBatchInProgress(data)) await refreshAfterBatch(selected);
+          if (data.status !== "previewed") {
+            writeTabValue(campaignPreviewKey(selected), "");
+            setBatchRefreshError("");
+            return;
+          }
+        } catch {
+          setBatchRefreshError("The saved batch status could not be confirmed. Check status again before approving.");
+        }
+        throw approvalError;
+      } finally {
+        approvalInFlight.current = false;
+      }
+    });
+  }
+
+  function handleCheckBatchStatus() {
+    if (busy) return;
+    run(async () => {
+      try {
+        const options = { timeout: 8000 };
+        let batch;
+        try {
+          batch = persistedBatch
+            ? (await API.get(`/api/agent/batches/${persistedBatch.id}`, options)).data
+            : await loadSavedBatch(selected, options);
+        } catch (error) {
+          if (error?.response?.status !== 404 || !persistedBatch) throw error;
+          writeTabValue(campaignPreviewKey(selected), "");
+          batch = await loadSavedBatch(selected, options);
+        }
+        applySavedBatch(batch);
+        setLoadedBatchCampaign(selected);
+        setBatchRefreshError("");
+        if (batch && batch.status !== "previewed" && !isBatchInProgress(batch)) await refreshAfterBatch(selected);
+      } catch {
+        setBatchRefreshError("Could not confirm the saved batch status. Try checking again.");
+      }
+    });
+  }
+
+  function handleCancelBatch() {
+    if (busy || !batchReview) return;
+    run(async () => {
+      const { data } = await API.post(`/api/agent/batches/${persistedBatch.id}/cancel`, {}, { skipRetry: true });
+      writeTabValue(campaignPreviewKey(selected), "");
+      applySavedBatch(data);
+      setBatchRefreshError("");
+    }, "Preview cancelled. Drafts were not sent.");
+  }
+
+  function handleMarkApplied(listing) {
+    if (busy || !selected || loadedApplicationsCampaign !== selected || findWebsiteApplication(websiteApplications, listing)) return;
+    run(async () => {
+      const { data } = await API.post(`/api/agent/campaigns/${selected}/website-applications`, {
+        url: listing.url, listingTitle: listingTitle(listing) || undefined,
+      }, { skipRetry: true });
+      setWebsiteApplications((items) => [data, ...items.filter((item) => item._id !== data._id)]);
+    }, "Marked as applied. No email or application was sent by Simha.");
+  }
+
+  function handleUndoApplied(application) {
+    if (busy || !selected) return;
+    run(async () => {
+      await API.delete(`/api/agent/campaigns/${selected}/website-applications/${application._id}`, { skipRetry: true });
+      setWebsiteApplications((items) => items.filter((item) => item._id !== application._id));
+    }, "Removed from your website application history.");
   }
 
   function handleDiscoverCompanies() {
     const active = campaigns.find((c) => c._id === selected);
     if (!active) return;
     run(async () => {
-      const { data } = await API.get("/api/agent/companies", {
-        params: {
-          role: active.role,
-          goal: active.goal,
-          locations: (active.locations || []).join(","),
-        },
-      });
+      const { data } = await API.post(`/api/agent/campaigns/${active._id}/discover`, {}, { skipRetry: true });
       setDiscovery(data);
       setSelectedListings([]);
     });
@@ -593,6 +819,8 @@ export default function AgentMode({ navigate, onReauth }) {
   const sendableDrafts = drafts.filter((draft) => draft.publishedApplication &&
     draft.resumeVersion === resumeMeta?.attachmentVersion && ["Drafted", "Approved"].includes(draft.status));
   const reviewedDrafts = sendableDrafts.filter((draft) => selectedDrafts.includes(draft._id));
+  const selectedRecipients = new Set(reviewedDrafts.map((draft) => draft.recipient?.toLowerCase()));
+  const capacityChanged = Boolean(batchReview && Math.max(0, dailyCap.limit - dailyCap.used) < persistedBatch.items.length);
 
   return (
     <main className="flex-1 overflow-auto bg-[var(--bg)] text-[var(--text)] p-5">
@@ -815,6 +1043,9 @@ export default function AgentMode({ navigate, onReauth }) {
                     <p className="text-xs text-[var(--muted)]">
                       Search employer job boards and official careers pages for this role and cities. Coverage is not exhaustive.
                     </p>
+                    {discovery?.saved && (
+                      <p className="text-xs text-[var(--muted)]">Showing your last search. Run Discover companies again to refresh these listings.</p>
+                    )}
                     {discovery?.message && (
                       <p role="status" className="text-xs text-[var(--muted)]">{discovery.message}</p>
                     )}
@@ -830,15 +1061,17 @@ export default function AgentMode({ navigate, onReauth }) {
                         <fieldset className="grid gap-2 sm:grid-cols-2">
                           <legend className="text-sm font-semibold">Choose listings to email ({selectedListings.length}/{MAX_EMAIL_BATCH})</legend>
                           {emailListings.map((c) => {
-                            const checked = selectedListings.includes(c.url);
+                            const key = listingKey(c);
+                            const checked = selectedListings.includes(key);
                             return (
-                              <article key={c.url} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
+                              <article key={listingKey(c)} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
                                 <label className="flex items-center gap-2 font-semibold">
                                   <input type="checkbox" checked={checked}
                                     disabled={busy || !!batchReview || (!checked && selectedListings.length >= MAX_EMAIL_BATCH)}
-                                    onChange={() => toggleSelection(setSelectedListings, c.url)} />
+                                    onChange={() => toggleSelection(setSelectedListings, key)} />
                                   {c.name}
                                 </label>
+                                {listingTitle(c) && <p>{listingTitle(c)}{c.location && ` · ${c.location}`}</p>}
                                 <p className="text-[var(--muted)]">{c.snippet}</p>
                                 <p className="break-words text-xs">Published application email: {c.contacts[0].email}</p>
                                 <a href={c.provenanceUrl || c.url} target="_blank" rel="noreferrer" className="underline">
@@ -867,72 +1100,60 @@ export default function AgentMode({ navigate, onReauth }) {
                     {sendableDrafts.length > 0 && (
                       <section className="space-y-2 rounded-xl border border-[var(--border)] p-4" aria-label="Résumé outreach batch">
                         <h4 className="font-semibold">Select drafts for batch review</h4>
-                        <p className="text-xs text-[var(--muted)]">Save any edits in Draft review first. You’ll see the exact messages and attachment before sending.</p>
+                        <p className="text-xs text-[var(--muted)]">Save any edits in Draft review first. Select up to {MAX_EMAIL_BATCH}, one draft per recipient. The preview shows the exact messages and attachment.</p>
                         {sendableDrafts.map((draft) => (
                           <label key={draft._id} className="flex gap-2 items-center text-sm">
                             <input type="checkbox" checked={selectedDrafts.includes(draft._id)}
-                              disabled={busy || !!batchReview || (!selectedDrafts.includes(draft._id) && selectedDrafts.length >= MAX_EMAIL_BATCH)}
+                              disabled={busy || !!batchReview || (!selectedDrafts.includes(draft._id) && (selectedDrafts.length >= MAX_EMAIL_BATCH || selectedRecipients.has(draft.recipient?.toLowerCase())))}
                               onChange={() => toggleSelection(setSelectedDrafts, draft._id)} />
                             {draft.company} · {draft.recipient}
                           </label>
                         ))}
-                        <button type="button" className="btn-primary" disabled={busy || !reviewedDrafts.length || !!batchReview}
-                          onClick={() => { setBatchResults([]); setBatchReview({
-                            drafts: reviewedDrafts, senderEmail: gmailEmail, resumeVersion: resumeMeta.attachmentVersion,
-                            resumeFileName: resumeMeta.fileName,
-                          }); }}>
-                          Review batch ({reviewedDrafts.length})
+                        <button type="button" className="btn-primary"
+                          disabled={busy || batchReview || batchInProgress || Boolean(batchRefreshError) || loadedBatchCampaign !== selected || !reviewedDrafts.length || !gmailUsable || !gmailEmail}
+                          onClick={handleBatchPreview}>
+                          Preview batch ({reviewedDrafts.length})
                         </button>
+                        {!gmailUsable && <p className="text-xs">Connect Gmail to preview and approve sending. You can still prepare drafts.</p>}
                       </section>
                     )}
 
-                    {batchReview && (
-                      <section aria-label="Review exact batch" className="rounded-xl border border-[var(--border)] p-4 space-y-3">
-                        <h4 className="font-semibold">Review exact batch</h4>
-                        <p className="text-sm">From: {batchReview.senderEmail || "No Gmail sender connected"}</p>
-                        <p className="text-sm">Attachment on every email: <strong>{batchReview.resumeFileName}</strong></p>
-                        <p className="text-xs text-[var(--muted)]">Up to {MAX_EMAIL_BATCH} per batch. Hourly and daily sending limits still apply; blocked emails won’t be sent later automatically.</p>
-                        {batchReview.drafts.map((draft) => (
-                          <article key={draft._id} className="rounded border border-[var(--border)] p-3 text-sm space-y-1">
-                            <p><strong>{draft.company}</strong> · To: {draft.recipient}</p>
-                            <a href={draft.source} target="_blank" rel="noreferrer" className="underline">Application email source</a>
-                            <p>Subject: {draft.subject}</p>
-                            <p className="whitespace-pre-wrap break-words">{draft.body}</p>
-                          </article>
-                        ))}
-                        <div className="flex flex-wrap gap-2">
-                          <button type="button" className="btn-primary"
-                            disabled={busy || !gmailUsable || !gmailEmail || gmailEmail !== batchReview.senderEmail
-                              || resumeMeta?.attachmentVersion !== batchReview.resumeVersion}
-                            onClick={handleSendBatch}>
-                            Approve &amp; send {batchReview.drafts.length} with résumé
-                          </button>
-                          <button type="button" className="btn-ghost" disabled={busy} onClick={() => setBatchReview(null)}>Back to drafts</button>
-                        </div>
-                        {!gmailUsable && <p className="text-sm">Connect Gmail above to send. Opening this review does not send anything.</p>}
-                      </section>
+                    {persistedBatch ? (
+                      <AgentBatchStatus
+                        key={persistedBatch.id}
+                        batch={persistedBatch}
+                        busy={busy}
+                        gmailUsable={gmailUsable}
+                        gmailEmail={gmailEmail}
+                        attachmentVersion={resumeMeta?.attachmentVersion}
+                        uncertain={batchUncertain}
+                        capacityChanged={capacityChanged}
+                        invalidPreview={invalidPreview}
+                        refreshError={batchRefreshError}
+                        onApprove={handleApproveBatch}
+                        onRefresh={handleCheckBatchStatus}
+                        onCancel={handleCancelBatch}
+                      />
+                    ) : batchRefreshError && (
+                      <div className="space-y-2">
+                        <p role="alert" className="text-sm">{batchRefreshError}</p>
+                        <button type="button" className="btn-ghost" disabled={busy} onClick={handleCheckBatchStatus}>Check saved batches</button>
+                      </div>
                     )}
 
-                    {batchResults.length > 0 && (
-                      <section role="status" className="space-y-1 text-sm" aria-label="Batch results">
-                        <h4 className="font-semibold">Batch results</h4>
-                        {batchResults.map((result) => (
-                          <p key={result.draftId}>{result.company}: {result.duplicate ? "Already in queue: " : ""}{result.status === "sent" ? "Accepted by Gmail" : result.status}
-                            {result.error ? ` · ${result.error}` : ""}{result.status === "review" ? " · Check Sent mail before retrying." : ""}</p>
-                        ))}
-                      </section>
-                    )}
-
-                    {discovery && (
+                    {(discovery || websiteApplications.length > 0 || applicationsLoadError) && (
                       <section aria-label="Apply on company site" className="space-y-3">
                         <h4 className="font-semibold">Apply on company site</h4>
-                        <p className="text-xs text-[var(--muted)]">These listings cannot be selected for email. Check the employer’s page before applying.</p>
-                        {websiteListings.length === 0 && <p className="text-sm">No website-only listings found for this search.</p>}
+                        <p className="text-xs text-[var(--muted)]">Apply with the employer directly, then mark the listing here to keep track. Simha does not submit website applications.</p>
+                        {applicationsLoadError && <p role="alert" className="text-sm">{applicationsLoadError}</p>}
+                        {discovery && websiteListings.length === 0 && <p className="text-sm">No website-only listings found for this search.</p>}
                         {websiteListings.length > 0 && (
                           <div className="grid gap-2 sm:grid-cols-2">
-                            {websiteListings.map((c) => (
-                              <article key={c.url} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
+                            {websiteListings.map((c) => {
+                              const applied = findWebsiteApplication(websiteApplications, c);
+                              return <article key={listingKey(c)} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
                                 <h5 className="font-semibold">{c.name}</h5>
+                                {listingTitle(c) && <p>{listingTitle(c)}{c.location && ` · ${c.location}`}</p>}
                                 <p className="text-[var(--muted)]">{c.snippet}</p>
                                 {c.trackerUrl && (
                                   <p className="text-xs">Tracker lead. Availability is not verified; check the employer’s page to see if it’s still open.</p>
@@ -943,9 +1164,30 @@ export default function AgentMode({ navigate, onReauth }) {
                                   </a>
                                   {c.trackerUrl && <a href={c.trackerUrl} target="_blank" rel="noreferrer" className="underline">Tracker source</a>}
                                 </div>
+                                {applied ? <p className="font-medium">Applied</p> : (
+                                  <button type="button" className="btn-ghost" disabled={busy || loadedApplicationsCampaign !== selected || Boolean(applicationsLoadError)} onClick={() => handleMarkApplied(c)}>
+                                    Mark applied
+                                  </button>
+                                )}
+                              </article>;
+                            })}
+                          </div>
+                        )}
+                        {websiteApplications.length > 0 && (
+                          <section aria-label="Website applications marked applied" className="space-y-2">
+                            <h5 className="font-semibold">Marked applied</h5>
+                            {websiteApplications.map((app) => (
+                              <article key={app._id} className="rounded border border-[var(--border)] p-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                                <div className="min-w-0 break-words">
+                                  <a href={app.url} target="_blank" rel="noreferrer" className="underline font-medium">{app.name}</a>
+                                  {app.title && <p>{app.title}</p>}
+                                  {app.location && <p>{app.location}</p>}
+                                  {app.appliedAt && <p>Marked {new Date(parseAgentTimestamp(app.appliedAt)).toLocaleDateString()}</p>}
+                                </div>
+                                <button type="button" className="btn-ghost" disabled={busy} onClick={() => handleUndoApplied(app)}>Undo</button>
                               </article>
                             ))}
-                          </div>
+                          </section>
                         )}
                       </section>
                     )}

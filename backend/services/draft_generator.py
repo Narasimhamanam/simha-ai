@@ -1,12 +1,38 @@
 """Generate editable outreach email drafts using the résumé and company data.
 
 The generator calls the configured AI provider (Groq/Gemini) to produce a
-personalised draft.  The résumé text is sent to the LLM but NEVER logged.
+personalised draft. A contact-redacted résumé excerpt is sent to the LLM but never logged.
 """
-import os
-from typing import Optional
+import re
 
 from llm import generate_response
+
+
+_EMAIL = re.compile(r"(?i)(?:mailto:)?[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}")
+_PHONE = re.compile(r"(?<![\w])(?:\+?\d[ .()-]{0,3}){9,14}\d(?![\w])")
+_CONTACT_URL = re.compile(r"(?i)(?:https?://)?(?:www\.)?(?:linkedin\.com/in|wa\.me|t\.me)/[^\s,;<>]+")
+_CONTACT_LINE = re.compile(
+    r"(?im)^[^\S\r\n]*(?:full name|name|telephone|tel\.?|mobile(?: number)?|phone(?: number)?|"
+    r"(?:e-?mail)(?: address)?|whatsapp|contact(?: details| number)?|"
+    r"(?:(?:home|postal|mailing|permanent|residential|current) )?address)"
+    r"[^\S\r\n]*[:：|][^\S\r\n]*[^\r\n]*"
+)
+_STREET_LINE = re.compile(
+    r"(?im)^\s*\d{1,6}[ \t]+(?:[\w.'-]+[ \t]+){1,6}"
+    r"(?:street|st\.?|road|rd\.?|avenue|ave\.?|lane|ln\.?|drive|dr\.?|boulevard|blvd\.?|colony)\b[^\r\n]*"
+)
+
+
+def redact_contact_details(text: str) -> str:
+    """Minimize identifiable contact details sent to drafting providers.
+
+    This is not a full identity scrub; remaining experience can identify someone.
+    """
+    result = _CONTACT_LINE.sub("[Contact details omitted]", text)
+    result = _STREET_LINE.sub("[Address omitted]", result)
+    result = _EMAIL.sub("[Email omitted]", result)
+    result = _PHONE.sub("[Phone omitted]", result)
+    return _CONTACT_URL.sub("[Contact link omitted]", result)
 
 
 def generate_outreach_draft(
@@ -22,6 +48,8 @@ def generate_outreach_draft(
 ) -> dict:
     """Return {"subject": ..., "body": ...} for a personalised outreach email."""
 
+    minimized_resume = redact_contact_details(resume_text)[:6000]
+    minimized_instructions = redact_contact_details(instructions)
     prompt = f"""You are a professional career advisor helping a student write a concise,
 personalised outreach email for a {goal.lower()} opportunity.
 
@@ -33,10 +61,10 @@ GOAL: {goal}
 
 RÉSUMÉ (provided by the student — do NOT repeat it verbatim):
 ---
-{resume_text[:6000]}
+{minimized_resume}
 ---
 
-{f'ADDITIONAL INSTRUCTIONS: {instructions}' if instructions else ''}
+{f'ADDITIONAL INSTRUCTIONS: {minimized_instructions}' if minimized_instructions else ''}
 
 Write:
 1. A concise email subject line (one line, no prefix label).

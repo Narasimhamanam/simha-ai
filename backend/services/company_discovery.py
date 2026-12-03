@@ -193,23 +193,26 @@ async def _official_postings(client: httpx.AsyncClient, board: Board) -> list[di
                      contact=contact) for url, title, location in matches[:80]]
 
     if board.company == "Breeur Solutions":
-        # Only role cards in the open-roles section with a role-specific mailto.
+        # Only role cards in the open-roles section; email requires a role-specific mailto.
         section = re.search(r"Roles open now[.]</h2>(.*?)</section>", document, re.S | re.I)
         if not section:
             return []
         matches = re.findall(
             r'<div class="job rv"><h3>([^<]+)</h3><div><span class="tag">([^<]+)</span></div>'
-            r'((?:(?!<div class="job rv">).)*?)<a[^>]*href="mailto:([^"?]+)[^"]*"[^>]*>Apply for This Position',
-            section[1], re.S | re.I,
+            r'(.*?)(?=<div class="job rv">|\Z)', section[1], re.S | re.I,
         )
         result = []
-        for title, location, _, email in matches[:20]:
-            contact = published_application_contact(board.company, "Apply by email: " + email, board.slug)
+        for title, location, card in matches[:20]:
+            addresses = re.findall(
+                r'<a[^>]*href="mailto:([^"?]+)[^"]*"[^>]*>Apply for This Position', card, re.I,
+            )
+            contact = (published_application_contact(board.company, "Apply by email: " + addresses[0], board.slug)
+                       if len(set(addresses)) == 1 else None)
             if contact:
                 contact["includeRoleInSubject"] = True
-                result.append(dict(name=board.company, title=html.unescape(title).strip(),
-                                   location=html.unescape(location).strip(), url=board.slug,
-                                   source=board.provider, contact=contact))
+            result.append(dict(name=board.company, title=html.unescape(title).strip(),
+                               location=html.unescape(location).strip(), url=board.slug,
+                               source=board.provider, contact=contact))
         return result
 
     if board.company == "GIRI Tech Services":
@@ -342,6 +345,18 @@ def _company_key(company: str) -> str:
     return re.sub(r"[^a-z0-9]", "", company.casefold())
 
 
+def _listing_key(row: dict) -> tuple[str, str, str]:
+    # Some employers use a single job-board URL for several distinct roles.
+    # The same opening in multiple cities is still one listing.
+    return (_company_key(row["name"]), " ".join(row["title"].casefold().split()), row["url"])
+
+
+def _matches_campaign(row: dict, role: str, locations: list[str], goal: str) -> bool:
+    return (bool(_INTERNSHIP.search(row["title"])) == (goal == "Internship")
+            and _matches_role(row["title"], role)
+            and any(_matches_city(row["location"], city) for city in locations))
+
+
 async def search_companies(
     role: str, locations: list[str], goal: str = "Internship",
     limit: int = 60, *, include_trackers: bool = False,
@@ -355,13 +370,13 @@ async def search_companies(
         tracker_leads, trackers_checked = [], 0
     max_results = max(1, min(limit, 60))
     companies, seen = [], set()
-    # Prefer a current email listing over any site-only result for the same company.
+    # Prefer a current email result for the same listing, not other roles at the employer.
     stages = ([job for job in postings if job.get("contact")],
               [job for job in postings if not job.get("contact")], tracker_leads)
     for tier, jobs in enumerate(stages):
         buckets = {city: deque() for city in locations}
         for job in jobs:
-            if bool(_INTERNSHIP.search(job["title"])) != (goal == "Internship") or not _matches_role(job["title"], role):
+            if not _matches_campaign(job, role, locations, goal):
                 continue
             for city in buckets:
                 if _matches_city(job["location"], city):
@@ -370,7 +385,7 @@ async def search_companies(
             for city, entries in buckets.items():
                 while entries:
                     job = entries.popleft()
-                    key = _company_key(job["name"])
+                    key = _listing_key(job)
                     if key in seen:
                         continue
                     seen.add(key)
@@ -405,10 +420,61 @@ async def lookup_company(name: str, url: Optional[str] = None) -> dict:
 
 
 def has_current_application_address(companies: list[dict], draft: dict) -> bool:
-    """A role/company listing must still publish the same approved address."""
-    return any(
-        row["name"] == draft["company"] and not row.get("trackerUrl")
-        and (not draft.get("listingUrl") or row["url"] == draft["listingUrl"])
-        and any(contact["email"] == draft["recipient"] for contact in row.get("contacts", []))
-        for row in companies
+    """Match only the employer, listing, title and exact published address in the draft.
+
+    A legacy draft without a title must not match an ambiguous portal URL.
+    """
+    company = draft.get("company")
+    listing_url = draft.get("listingUrl") or draft.get("source")
+    listing_title = draft.get("listingTitle")
+    recipient = draft.get("recipient")
+    if not company or not listing_url or not recipient:
+        return False
+    candidates = [
+        row for row in companies
+        if row["name"] == company and not row.get("trackerUrl") and row["url"] == listing_url
+        and (not listing_title or row["title"] == listing_title)
+    ]
+    if not candidates or len({_listing_key(row) for row in candidates}) != 1:
+        return False
+    return all(
+        {contact.get("email") for contact in row.get("contacts", [])} == {recipient}
+        for row in candidates
     )
+
+
+async def check_current_application_address(role: str, locations: list[str], goal: str, draft: dict) -> bool:
+    """Re-fetch only the employer's configured public source(s) at send time.
+
+    Never use search caches, tracker data, or URLs supplied by drafts for requests.
+    The exact listing URL is compared against the fresh rows after retrieval.
+    """
+    if goal not in ("Job", "Internship") or not role or not locations:
+        return False
+    company = draft.get("company")
+    boards = [board for board in BOARDS if board.company == company]
+    if not boards or not draft.get("recipient") or not (draft.get("listingUrl") or draft.get("source")):
+        return False
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(8, connect=4), follow_redirects=False,
+            headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+        ) as client:
+            outcomes = await asyncio.wait_for(
+                asyncio.gather(*(_board_postings(client, board) for board in boards)), timeout=9,
+            )
+    except (TimeoutError, httpx.HTTPError, ImportError, OSError, ValueError, LookupError) as exc:
+        log.info("Employer application address could not be refreshed (%s)", type(exc).__name__)
+        return False
+
+    matches = []
+    listing_url = draft.get("listingUrl") or draft.get("source")
+    for rows in outcomes:
+        for row in rows:
+            if row["url"] != listing_url or row.get("trackerUrl"):
+                continue
+            # Keep non-matching rows in the ambiguity check for legacy draft URLs,
+            # but never let them provide the address that authorizes delivery.
+            contact = row.get("contact") if _matches_campaign(row, role, locations, goal) else None
+            matches.append({**row, "contacts": [contact] if contact else []})
+    return has_current_application_address(matches, draft)

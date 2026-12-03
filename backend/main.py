@@ -78,17 +78,19 @@ async def lifespan(app: FastAPI):
     # Startup: ensure database indexes and start background queue worker
     await ensure_indexes()
     stop_event = asyncio.Event()
-    worker_task = asyncio.create_task(_queue_worker_loop(stop_event)) if scheduled_email_enabled() else None
+    tasks = []
+    if scheduled_email_enabled():
+        tasks.append(asyncio.create_task(_queue_worker_loop(stop_event)))
+    if delivery_enabled() and os.getenv("AGENT_OUTREACH_WORKER_MODE", "inprocess") == "inprocess":
+        tasks.append(asyncio.create_task(run_outreach_worker(stop_event)))
     try:
         yield
     finally:
         stop_event.set()
-        if worker_task:
-            worker_task.cancel()
-            try:
-                await worker_task
-            except asyncio.CancelledError:
-                pass
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 app = FastAPI(
@@ -114,7 +116,12 @@ app.add_middleware(
 # -----------------------------------
 from routes.razorpay_billing import router as razorpay_router
 from routes.agent_mode import agent_user, router as agent_router, scheduled_email_enabled
+from routes.agent_applications import router as agent_applications_router
+from routes.agent_batches import delivery_enabled, router as agent_batches_router
+from outreach_worker_main import run_outreach_worker
 app.include_router(agent_router)
+app.include_router(agent_applications_router)
+app.include_router(agent_batches_router)
 app.include_router(razorpay_router)
 app.include_router(payments_router)
 app.include_router(admin_router)

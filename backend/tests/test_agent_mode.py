@@ -140,6 +140,14 @@ class FakeCollection:
             return _Result(matched=1, modified=1)
         return _Result(matched=0, modified=0)
 
+    async def update_many(self, filt, update):
+        modified = 0
+        for doc in list(self.docs):
+            if _matches(doc, filt):
+                result = await self.update_one({"_id": doc["_id"]}, update)
+                modified += result.modified_count
+        return _Result(matched=modified, modified=modified)
+
     async def find_one_and_update(self, filt, update, upsert=False, return_document=None):
         for d in self.docs:
             if _matches(d, filt):
@@ -179,6 +187,11 @@ class FakeDB:
         self.agent_drafts = FakeCollection()
         self.agent_resumes = FakeCollection()
         self.agent_send_queue = FakeCollection()
+        self.agent_outreach_batches = FakeCollection()
+        self.agent_outreach_locks = FakeCollection()
+        self.agent_hourly_caps = FakeCollection()
+        self.agent_website_applications = FakeCollection()
+        self.agent_opening_snapshots = FakeCollection()
         self.gmail_oauth = FakeCollection()
         self.calendar_oauth = FakeCollection()
         self.calendar_events = FakeCollection()

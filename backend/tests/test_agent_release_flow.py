@@ -23,10 +23,12 @@ def api(monkeypatch):
         })
     monkeypatch.setenv("RAZORPAY_TEST_CHECKOUT_ENABLED", "true")
     monkeypatch.setenv("RAZORPAY_LIVE_MODE", "false")
+    monkeypatch.setenv("SECRET_KEY", "test-only-agent-attachment-key")
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: identity)
     for module in (
         "routes.agent_mode", "routes.razorpay_billing", "services.resume",
         "services.gmail_oauth", "services.calendar_integration", "services.send_queue",
+        "routes.agent_batches", "routes.agent_applications", "services.outreach_worker",
     ):
         monkeypatch.setattr(f"{module}._get_db", lambda: db)
     return TestClient(app), db, identity
@@ -188,22 +190,43 @@ def test_reviewed_discovery_batch_binds_sender_attachment_and_revision(api, monk
     sender.assert_not_called()
     body = {"drafts": [{"id": item["_id"], "revision": item["revision"]} for item in drafts],
             "resumeVersion": resume["attachmentVersion"], "senderEmail": "sender@example.test"}
-    assert client.post(f"{base}/send-batch", json={**body, "senderEmail": "wrong@example.test"}).status_code == 409
-    assert client.post(f"{base}/send-batch", json={**body, "resumeVersion": "a" * 32}).status_code == 409
-    assert client.post(f"{base}/send-batch", json={**body, "drafts": [dict(body["drafts"][0], revision=7)]}).status_code == 409
-    identity["uid"] = "second-user"
-    assert client.post(f"{base}/send-batch", json=body).status_code == 404
-    identity["uid"] = "qa-user"
-    discovery.return_value = {"companies": []}
-    blocked = client.post(f"{base}/send-batch", json=body)
-    assert blocked.status_code == 200 and [item["status"] for item in blocked.json()["results"]] == ["blocked", "blocked"]
-    assert not db.agent_send_queue.docs
+    from services.outreach_worker import process_outreach_batches
+    import asyncio
+    preview_path = f"{base}/batches/preview"
+    monkeypatch.setenv("AGENT_OUTREACH_WORKER_ENABLED", "true")
+    monkeypatch.setattr("services.company_discovery.check_current_application_address", AsyncMock(return_value=True))
+    assert client.post(preview_path, json={**body, "senderEmail": "wrong@example.test"}).status_code == 409
+    assert client.post(preview_path, json={**body, "resumeVersion": "a" * 32}).status_code == 409
+    assert client.post(preview_path, json={**body, "drafts": [dict(body["drafts"][0], revision=7)]}).status_code == 409
+    assert client.post(f"{base}/send-batch", json=body).status_code == 410
+    response = client.post(preview_path, json=body)
+    assert response.status_code == 201, response.text
+    preview = response.json()
+    assert len(preview["items"]) == 2 and preview["status"] == "previewed"
+    assert preview["items"][0]["body"] == drafts[0]["body"]
+    path = f"/api/agent/batches/{preview['id']}"
+    asyncio.run(process_outreach_batches())
     sender.assert_not_called()
-    discovery.return_value = {"companies": listings}
-    response = client.post(f"{base}/send-batch", json=body)
-    assert response.status_code == 200, response.text
-    assert [item["status"] for item in response.json()["results"]] == ["sent", "sent"]
-    assert client.post(f"{base}/send-batch", json=body).status_code == 409
+    identity["uid"] = "second-user"
+    assert client.get(path).status_code == 404
+    assert client.post(path + "/approve", json={"previewHash": preview["previewHash"]}).status_code == 404
+    identity["uid"] = "qa-user"
+    assert client.post(path + "/approve", json={"previewHash": "a" * 64}).status_code == 409
+    monkeypatch.setenv("AGENT_OUTREACH_WORKER_ENABLED", "false")
+    assert client.post(path + "/approve", json={"previewHash": preview["previewHash"]}).status_code == 503
+    monkeypatch.setenv("AGENT_OUTREACH_WORKER_ENABLED", "true")
+    for _ in range(2):
+        approved = client.post(path + "/approve", json={"previewHash": preview["previewHash"]})
+        assert approved.status_code == 202, approved.text
+        assert approved.json()["status"] == "approved"
+    sender.assert_not_called()  # HTTP approvals never send, only a worker may dispatch an approved snapshot.
+    asyncio.run(process_outreach_batches())
+    asyncio.run(process_outreach_batches())
+    result = client.get(path).json()
+    assert result["status"] == "completed", result
+    assert [item["status"] for item in result["results"]] == ["sent", "sent"]
+    summary, = client.get(f"{base}/batches").json()
+    assert summary["itemCount"] == 2 and "items" not in summary
     assert sender.await_count == 2
     for call, draft in zip(sender.await_args_list, drafts):
         uid, recipient, subject, content = call.args
@@ -243,5 +266,88 @@ def test_batch_limit_validated_by_server(api, monkeypatch):
             "resumeVersion": "a" * 32, "senderEmail": "sender@example.test"}
     assert len(BatchSendInput.model_validate(body).drafts) == 20
     too_many = {**body, "drafts": [*body["drafts"], {"id": "b" * 32, "revision": 0}]}
-    assert client.post("/api/agent/campaigns/no-campaign/send-batch", json=too_many).status_code == 422
+    assert client.post("/api/agent/campaigns/no-campaign/batches/preview", json=too_many).status_code == 422
     sender.assert_not_called()
+
+
+def test_website_application_is_user_reported_owned_and_undoable(api, monkeypatch):
+    client, db, identity = api
+    campaign = {"_id": "campaign", "userId": "qa-user", "role": "Software Engineer",
+                "locations": ["Pune"], "goal": "Job"}
+    db.agent_campaigns.docs.append(campaign)
+    website = {"name": "Example", "title": "Software Developer", "location": "Pune",
+               "url": "https://example.test/listings/1", "contacts": []}
+    contact = {**website, "title": "Backend Developer", "url": "https://example.test/openings/2",
+               "contacts": [{"email": "careers@example.test"}]}
+    discovery = AsyncMock(return_value={"companies": [website, contact]})
+    monkeypatch.setattr("services.company_discovery.search_companies", discovery)
+    sender = AsyncMock(side_effect=AssertionError("Manual tracking must not send anything"))
+    monkeypatch.setattr("services.gmail_oauth.send_email", sender)
+    base = "/api/agent/campaigns/campaign/website-applications"
+    assert client.get(base).json() == []
+    assert client.post(base, json={"url": contact["url"]}).status_code == 409
+    assert client.post(base, json={"url": "https://unrelated.test"}).status_code == 409
+    response = client.post(base, json={"url": website["url"], "listingTitle": website["title"]})
+    assert response.status_code == 201, response.text
+    saved = response.json()
+    assert "userId" not in saved and saved["title"] == website["title"]
+    assert client.post(base, json={"url": website["url"]}).json() == saved
+    assert client.get(base).json() == [saved]
+    item = f"{base}/{saved['_id']}"
+    identity["uid"] = "second-user"
+    assert client.get(base).json() == []
+    assert client.delete(item).status_code == 404
+    identity["uid"] = "qa-user"
+    assert client.delete(item).json() == {"deleted": True}
+    assert client.get(base).json() == []
+    sender.assert_not_called()
+
+
+def test_preview_binds_capacity_and_leaves_overflow_as_drafts(api, monkeypatch):
+    client, db, _ = api
+    monkeypatch.setenv("AGENT_OUTREACH_WORKER_ENABLED", "true")
+    db.agent_campaigns.docs.append({"_id": "campaign", "userId": "qa-user", "role": "Developer",
+                                     "locations": ["Pune"], "goal": "Job"})
+    db.gmail_oauth.docs.append({"_id": "tokens:qa-user", "email": "sender@example.test"})
+    version = "a" * 32
+    db.agent_resumes.docs.append({"_id": "sample", "userId": "qa-user", "attachmentVersion": version, "fileName": "resume.pdf"})
+    for i in range(20):
+        db.agent_drafts.docs.append({"_id": f"{i:032x}", "userId": "qa-user", "campaign": "campaign",
+            "status": "Drafted", "recipient": f"careers{i}@example.test", "recipientVerified": True,
+            "publishedApplication": True, "resumeVersion": version, "revision": 0, "subject": "Opening", "body": "Review."})
+    cap = AsyncMock(return_value=5)
+    monkeypatch.setattr("services.send_queue.get_hourly_remaining", cap)
+    body = {"drafts": [{"id": d["_id"], "revision": d["revision"]} for d in db.agent_drafts.docs],
+            "resumeVersion": version, "senderEmail": "sender@example.test"}
+    response = client.post("/api/agent/campaigns/campaign/batches/preview", json=body)
+    assert response.status_code == 201, response.text
+    pv = response.json()
+    assert len(pv["items"]) == 5 and pv["deferredCount"] == 15
+    cap.return_value = 4
+    url = f"/api/agent/batches/{pv['id']}/approve"
+    assert client.post(url, json={"previewHash": pv["previewHash"]}).status_code == 409
+    cap.return_value = 5
+    db.agent_drafts.docs[0]["body"] = "Changed even without revision"
+    assert client.post(url, json={"previewHash": pv["previewHash"]}).status_code == 409
+    assert all(d["status"] == "Drafted" for d in db.agent_drafts.docs)
+    assert db.agent_send_queue.docs == []
+
+
+def test_saved_discovery_uses_campaign_filters_and_is_owner_scoped(api, monkeypatch):
+    client, db, identity = api
+    db.agent_campaigns.docs.append({"_id": "campaign", "userId": "qa-user", "role": "Backend Developer",
+                                     "locations": ["Hyderabad"], "goal": "Job"})
+    result = {"configured": True, "companies": [{"title": "Backend Developer", "url": "https://example.test/jobs/1"}]}
+    discover = AsyncMock(return_value=result)
+    monkeypatch.setattr("services.company_discovery.search_companies", discover)
+    base = "/api/agent/campaigns/campaign"
+    assert client.get(base + "/openings").json() is None
+    fresh = client.post(base + "/discover")
+    assert fresh.status_code == 200 and fresh.json()["saved"] is False
+    discover.assert_awaited_once_with(role="Backend Developer", locations=["Hyderabad"], goal="Job", include_trackers=True)
+    saved = client.get(base + "/openings").json()
+    assert saved["companies"] == result["companies"] and saved["saved"] is True
+    assert saved["observedAt"] == fresh.json()["observedAt"]
+    identity["uid"] = "second-user"
+    assert client.get(base + "/openings").status_code == 404
+    assert client.post(base + "/discover").status_code == 404
