@@ -21,6 +21,7 @@ export default function SimhaCanvas3D({
   mode = "workspace",
 }) {
   const mountRef = useRef(null);
+  const fallbackRef = useRef(null);
   const selectedAgentRef = useRef(selectedAgent);
   useEffect(() => { selectedAgentRef.current = selectedAgent; }, [selectedAgent]);
 
@@ -33,17 +34,30 @@ export default function SimhaCanvas3D({
     const width = container.clientWidth || 380;
     const height = container.clientHeight || 300;
 
+    // The decorative canvas must not prevent the rest of Simha from rendering.
+    const fallback = fallbackRef.current;
+    const canvas = document.createElement("canvas");
+    const options = { antialias: true, alpha: true, powerPreference: "high-performance" };
+    let renderer;
+    try {
+      const context = canvas.getContext("webgl2", options);
+      if (context) renderer = new THREE.WebGLRenderer({ ...options, canvas, context });
+    } catch {
+      // Browsers can disable or reject a WebGL context even when the API exists.
+    }
+    if (!renderer) {
+      container.hidden = true;
+      if (fallback) fallback.hidden = false;
+      return;
+    }
+    container.hidden = false;
+    if (fallback) fallback.hidden = true;
+
     // ── SCENE & CAMERA ──
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(isLogin ? 40 : 45, width / height, 0.1, 100);
     camera.position.set(0, isLogin ? 0 : 0.15, isLogin ? 8.5 : 6.4);
 
-    // ── RENDERER ──
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: "high-performance",
-    });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -392,6 +406,26 @@ export default function SimhaCanvas3D({
   return (
     <div className={`relative w-full ${h} flex items-center justify-center select-none overflow-hidden`}>
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+      <div ref={fallbackRef} hidden className="w-full text-center">
+        <div aria-hidden="true" className="mx-auto mb-4 w-fit rounded-full border border-primary/30 px-6 py-4 font-semibold text-primary">
+          Simha AI
+        </div>
+        {mode === "workspace" && onSelectAgent && (
+          <div className="flex flex-wrap justify-center gap-2">
+            {AGENT_NODES.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={selectedAgent === id}
+                onClick={() => onSelectAgent(id)}
+                className="min-h-10 rounded-lg border border-primary/30 px-3 text-sm aria-pressed:bg-primary/15"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
