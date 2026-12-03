@@ -31,6 +31,7 @@ from models.schemas import (
     CalendarEventRequest,
 )
 from agents.router import route_query
+from ai.provider_errors import GenerationError, chat_failure
 from agents.email_agent import generate_email_draft
 from agents.automation_agent import summarize_url, generate_calendar_event
 from memory.chat_memory import conversation_memory
@@ -273,17 +274,23 @@ async def stream_chat(request: ChatRequest, req: Request, user: dict = Depends(g
                 else:
                     from starlette.concurrency import iterate_in_threadpool
                     stream = await asyncio.to_thread(route_query, message, history, stream=True)
-                    async for delta in iterate_in_threadpool(iter(stream)):
-                        if delta:
-                            fragments.append(delta)
-                            receipt["used"] = True
-                            yield "delta", {"text": delta}
+                    try:
+                        async for delta in iterate_in_threadpool(iter(stream)):
+                            if delta:
+                                fragments.append(delta)
+                                receipt["used"] = True
+                                yield "delta", {"text": delta}
+                    finally:
+                        close_stream = getattr(stream, "close", None)
+                        if close_stream:
+                            with anyio.CancelScope(shield=True):
+                                await anyio.to_thread.run_sync(close_stream)
             if not fragments:
-                raise RuntimeError("Empty model response")
+                raise GenerationError("empty")
             finished = True
-        except Exception:
-            yield "error", {"code": "PROVIDER_BUSY", "message": "Generation interrupted. Please retry.",
-                            "retryable": not fragments}
+        except Exception as exc:
+            code, error_message, _, retryable = chat_failure(exc, partial=bool(fragments))
+            yield "error", {"code": code, "message": error_message, "retryable": retryable}
         finally:
             if fragments:
                 turn = {"id": reply_id, "role": "assistant", "content": "".join(fragments),
@@ -326,7 +333,12 @@ async def chat_endpoint(request: ChatRequest, req: Request, user: dict = Depends
         conversation_memory[user_id] = []
 
     history = conversation_memory[user_id]
-    response = route_query(message, history, stream=False)
+    try:
+        async with groq_semaphore:
+            response = await asyncio.to_thread(route_query, message, history, stream=False)
+    except Exception as exc:
+        code, detail, status, retryable = chat_failure(exc)
+        raise HTTPException(status, {"code": code, "message": detail, "retryable": retryable}) from None
 
     conversation_memory[user_id].append({"user": message, "assistant": response})
     receipt["used"] = True

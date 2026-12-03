@@ -42,3 +42,10 @@ def test_interrupted_visible_stream(monkeypatch):
     with pytest.raises(APIStatusError):
         next(stream)
     assert create.call_count == 1
+
+
+def test_missing_model_advances_to_next_before_visible_output(monkeypatch):
+    delta = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="fallback reply"))])
+    instance, create = provider(monkeypatch, [failure(404), nullcontext(iter([delta]))])
+    assert instance.generate("synthetic") == "fallback reply"
+    assert [call.kwargs["model"] for call in create.call_args_list] == ["default", "fallback"]

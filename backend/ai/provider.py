@@ -6,6 +6,7 @@ from email.utils import parsedate_to_datetime
 from abc import ABC, abstractmethod
 from typing import Generator, List, Optional
 from dotenv import load_dotenv
+from ai.nvidia_provider import NvidiaProvider
 
 load_dotenv()
 
@@ -54,7 +55,8 @@ class GroqProvider(BaseAIProvider):
     rate-limit handling, and streaming support.
     """
 
-    def __init__(self, api_key: Optional[str] = None):
+    def __init__(self, api_key: Optional[str] = None, *, prefer_gemini=False):
+        self.prefer_gemini = prefer_gemini
         self.api_key = api_key or os.getenv("GROQ_API_KEY")
         self.default_model = os.getenv("AI_MODEL", "llama-3.3-70b-versatile")
 
@@ -91,7 +93,7 @@ class GroqProvider(BaseAIProvider):
         if system_prompt:
             messages.insert(0, {"role": "system", "content": system_prompt})
         emitted = False
-        if os.getenv("GROQ_API_KEY") or self.api_key:
+        if not self.prefer_gemini and (os.getenv("GROQ_API_KEY") or self.api_key):
             with self._get_client() as client:
                 models = list(self.models_to_try)
                 attempts = min(3, max(1, 1 + max_retries))
@@ -111,6 +113,8 @@ class GroqProvider(BaseAIProvider):
                         log.warning("Groq generation model=%s status=%s", model, status)
                         if emitted:
                             raise
+                        if status == 404 and attempt + 1 < min(attempts, len(models)):
+                            continue
                         if status is not None and status not in (408, 429) and status < 500:
                             raise
                         if attempt + 1 >= attempts:
@@ -162,9 +166,11 @@ class ModelRouter:
     """
 
     def __init__(self):
-        provider_name = os.getenv("AI_PROVIDER", "groq").lower()
-        if provider_name == "groq":
-            self.provider = GroqProvider()
+        provider_name = os.getenv("AI_PROVIDER", "groq").strip().lower()
+        if provider_name == "nvidia":
+            self.provider = NvidiaProvider()
+        elif provider_name == "gemini":
+            self.provider = GroqProvider(prefer_gemini=True)
         else:
             self.provider = GroqProvider()
 
