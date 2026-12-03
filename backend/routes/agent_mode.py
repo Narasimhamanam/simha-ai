@@ -124,6 +124,18 @@ class FollowUpInput(BaseModel):
     body: str = Field(default="", max_length=12000)
 
 
+def google_connection_capabilities():
+    """Read availability from server settings without exposing secrets."""
+    common = all(os.getenv(key, "").strip() for key in (
+        "SECRET_KEY", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
+    ))
+    return {
+        "gmail": common and bool(os.getenv("GMAIL_OAUTH_REDIRECT_URI", "").strip()),
+        "calendar": common and bool(os.getenv("CALENDAR_OAUTH_REDIRECT_URI", "").strip()),
+        "scheduledEmail": scheduled_email_enabled(),
+    }
+
+
 # ── Home / Consent ─────────────────────────────────────────────────
 @router.get("/home")
 async def home(user=Depends(agent_user)):
@@ -137,6 +149,7 @@ async def home(user=Depends(agent_user)):
     daily_cap = await get_daily_cap_status(user["uid"])
     return {
         "consented": bool(consent),
+        "capabilities": google_connection_capabilities(),
         "dailyLimit": daily_cap["limit"],
         "dailyUsed": daily_cap["used"],
         "dailyRemaining": daily_cap["remaining"],
