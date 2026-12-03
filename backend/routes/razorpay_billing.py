@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from database import _get_db
-from services.razorpay_access import active_razorpay_order, razorpay_is_live, razorpay_test_enabled
+from services.razorpay_access import active_razorpay_order, razorpay_is_live, razorpay_test_allowed
 from security.auth import get_current_user
 from services.payment.razorpay import matches_capture, valid_signature
 
@@ -49,10 +49,10 @@ def live_credentials():
     return key, secret
 
 
-def checkout_mode():
+def checkout_mode(email=None):
     # Test checkout must be intentionally enabled; production is unavailable
     # until live credentials and webhook secret are configured.
-    if not razorpay_is_live() and not razorpay_test_enabled():
+    if not razorpay_is_live() and not razorpay_test_allowed(email):
         return "disabled"
     try:
         credentials()
@@ -94,7 +94,7 @@ async def create_order(data: OrderInput, user=Depends(get_current_user)):
     plan = plans.get(data.plan)
     if not plan:
         raise HTTPException(422, "Choose an available plan.")
-    mode = checkout_mode()
+    mode = checkout_mode(user["email"])
     if mode == "disabled":
         raise HTTPException(503, "Checkout is not available yet.")
     collection = orders()
@@ -124,7 +124,12 @@ async def capture(order, entity, signature=None):
 
 @router.post("/api/payments/verify")
 async def verify(data: Verification, user=Depends(get_current_user)):
-    order = await orders().find_one({"_id": data.razorpay_order_id, "userId": user["uid"]})
+    mode = checkout_mode(user["email"])
+    if mode == "disabled":
+        raise HTTPException(503, "Checkout is not available yet.")
+    order = await orders().find_one(
+        {"_id": data.razorpay_order_id, "userId": user["uid"], "mode": mode}
+    )
     if not order:
         raise HTTPException(404, "Order unavailable.")
     signed = (order["_id"] + "|" + data.razorpay_payment_id).encode()
@@ -149,7 +154,7 @@ async def webhook(request: Request):
         entity = (event.get("payload") or {}).get("payment", {}).get("entity") or {}
         order_id = entity.get("order_id")
         order = await orders().find_one({"_id": order_id}) if order_id else None
-        if order:
+        if order and order.get("mode") == checkout_mode(order.get("userEmail")):
             if kind == "payment.failed":
                 await orders().update_one({"_id": order["_id"], "status": "created"}, {"$set": {"status": "failed"}})
             else:
@@ -157,19 +162,19 @@ async def webhook(request: Request):
     return {"received": True}
 
 
-async def active_subscription(uid):
-    return await active_razorpay_order(orders(), {"userId": uid})
+async def active_subscription(uid, email):
+    return await active_razorpay_order(orders(), {"userId": uid}, email=email)
 
 
 async def require_paid_plan(user=Depends(get_current_user)):
-    if not await active_subscription(user["uid"]):
+    if not await active_subscription(user["uid"], user["email"]):
         raise HTTPException(403, {"code": "PLAN_REQUIRED"})
     return user
 
 
 @router.get("/api/payments/billing")
 async def billing(user=Depends(get_current_user)):
-    active = await active_subscription(user["uid"])
+    active = await active_subscription(user["uid"], user["email"])
     history = await orders().find({"userId": user["uid"]}, {"razorpaySignature": 0, "userId": 0}).sort("createdAt", -1).to_list(100)
     return {"plan": "pro" if active else "free", "expires": active["currentPeriodEnd"] if active else None,
-            "plans": plans, "payments": history, "checkout_mode": checkout_mode()}
+            "plans": plans, "payments": history, "checkout_mode": checkout_mode(user["email"])}
