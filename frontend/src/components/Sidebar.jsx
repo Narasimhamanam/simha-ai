@@ -74,7 +74,7 @@ export default function Sidebar({
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         className={`
-          fixed top-0 left-0 h-[100dvh] z-50 flex flex-col shrink-0
+          workspace-sidebar fixed top-0 left-0 h-[100dvh] z-50 flex flex-col shrink-0
           transition-all duration-300 ease-out
           ${expanded ? "w-[260px]" : "w-[64px]"}
           ${isSidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}
