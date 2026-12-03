@@ -145,7 +145,9 @@ def _row(name, url, title, location, email="", skills="", pay=""):
     location = location.strip()[:240]
     if not title or not location:
         return None
-    row = dict(name=name, title=title, location=location, url=url, source="Official careers", contact=None)
+    domain = (urlsplit(url).hostname or "").removeprefix("www.")
+    row = dict(name=name, domain=domain, title=title, location=location, url=url,
+               provenanceUrl=url, source="Official careers", contact=None)
     if email:
         row["contact"] = dict(email=email, name="", source=url, includeRoleInSubject=True)
     if skills:

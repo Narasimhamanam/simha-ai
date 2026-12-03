@@ -158,6 +158,11 @@ async def exchange_code(uid: str, code: str, state: str, redirect_uri: str) -> d
 
 async def _get_access_token(uid: str, expected_sender: str = "") -> str:
     """Get a fresh access token using the encrypted refresh token."""
+    from services.google_oauth import get_valid_google_credentials
+
+    unified = await get_valid_google_credentials(uid, "gmail", expected_sender=expected_sender, db=_get_db())
+    if unified is not None:
+        return unified
     client_id, client_secret = _oauth_config()
     col = _oauth_col()
     doc = await col.find_one({"_id": f"tokens:{uid}"})
@@ -233,13 +238,16 @@ async def send_email(uid: str, to: str, subject: str, body: str, *,
 
 async def is_connected(uid: str) -> bool:
     """Check if the user has Gmail connected."""
-    col = _oauth_col()
-    doc = await col.find_one({"_id": f"tokens:{uid}"}, {"_id": 1})
-    return doc is not None
+    return (await get_connection_status(uid))["connected"]
 
 
 async def get_connection_status(uid: str) -> dict:
     """Return Gmail connection flag and non-secret connected email address."""
+    from services.google_oauth import gmail_sender
+
+    unified = await gmail_sender(uid, db=_get_db())
+    if unified is not None:
+        return {"connected": bool(unified), "email": unified}
     col = _oauth_col()
     doc = await col.find_one({"_id": f"tokens:{uid}"}, {"refreshToken": 0})
     return {

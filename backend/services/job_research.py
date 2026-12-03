@@ -68,6 +68,26 @@ def published_compensation(value: str) -> str:
     return ""
 
 
+def opening_fields(row: dict, *, domain=None, location_detail="") -> dict:
+    contacts = row.get("contacts") or []
+    contact = (contacts[0] if len(contacts) == 1 else {}) if not row.get("trackerUrl") else {}
+    location = location_detail or row.get("location") or ""
+    work_mode = next((mode for mode, pattern in (
+        ("hybrid", r"\bhybrid\b"), ("remote", r"\b(?:remote|work from home)\b"),
+        ("on_site", r"\b(?:on[- ]?site|work from office|in[- ]office)\b"),
+    ) if re.search(pattern, location, re.I)), None)
+    return {
+        "company_name": row.get("name"), "domain": domain, "company_domain": domain,
+        "role_title": row.get("title"), "location": row.get("location"),
+        "work_mode": work_mode, "compensation": row.get("compensation"),
+        "compensation_source": row.get("compensationSource"), "apply_url": row.get("url"),
+        "matched_skills": [], "match_score": None,
+        "outreach_channel": "direct_email" if contact else "portal_only",
+        "outreach_status": "email_enriched" if contact else "discovered",
+        "contact_email": contact.get("email"), "email_source": contact.get("source"),
+    }
+
+
 def enrich_matches(rows: list[dict], resume_text: str = "") -> tuple[list[dict], int]:
     """Return only the intersection with disclosed role skills; do not score from private data externally."""
     skills = set(find_skills(resume_text))
@@ -77,6 +97,11 @@ def enrich_matches(rows: list[dict], resume_text: str = "") -> tuple[list[dict],
         matches = [skill for skill in public_skills if skill in skills][:8]
         # Internal role text and provider data do not go to the browser or to the model adapter.
         clean = {key: value for key, value in row.items() if key not in {"listingSkills", "skillsText"}}
+        if "outreach_channel" not in clean:
+            clean.update(opening_fields(row))
+        clean["matched_skills"] = matches
+        clean["match_evidence_count"] = len(set(public_skills))
+        clean["match_score"] = round(100 * len(set(public_skills) & skills) / len(set(public_skills))) if skills and public_skills else None
         if matches:
             clean["skillsMatches"] = matches
         result.append(clean)

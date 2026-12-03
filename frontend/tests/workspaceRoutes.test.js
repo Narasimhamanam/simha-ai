@@ -11,6 +11,7 @@ test("each configured workspace link opens its own view", () => {
 
 test("recognizes both OAuth callbacks and legacy payment returns", () => {
   assert.equal(resolve("/", "?oauth=gmail&code=test"), "agent");
+  assert.equal(resolve("/", "?oauth=google&code=test"), "agent");
   assert.equal(resolve("/", "?oauth=calendar&error=access_denied"), "agent");
   assert.equal(resolve("/payment/success"), "payment_status");
   assert.equal(resolve("/", "?link_id=test"), "payment_status");

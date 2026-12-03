@@ -127,6 +127,11 @@ async def exchange_code(uid: str, code: str, state: str, redirect_uri: str) -> d
 
 async def _get_access_token(uid: str) -> str:
     """Get a fresh access token using the encrypted refresh token."""
+    from services.google_oauth import get_valid_google_credentials
+
+    unified = await get_valid_google_credentials(uid, "calendar", db=_get_db())
+    if unified is not None:
+        return unified
     client_id, client_secret = _oauth_config()
     col = _oauth_col()
     doc = await col.find_one({"_id": f"tokens:{uid}"})
@@ -148,6 +153,11 @@ async def _get_access_token(uid: str) -> str:
 
 
 async def is_connected(uid: str) -> bool:
+    from services.google_oauth import service_connection
+
+    unified = await service_connection(uid, "calendar", db=_get_db())
+    if unified is not None:
+        return unified
     col = _oauth_col()
     doc = await col.find_one({"_id": f"tokens:{uid}"}, {"_id": 1})
     return doc is not None

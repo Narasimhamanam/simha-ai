@@ -10,7 +10,7 @@ export function splitDiscoveryResults(companies) {
   const email = [];
   const website = [];
   for (const company of companies ?? []) {
-    if (company.contacts?.[0]?.email && !company.trackerUrl) email.push(company);
+    if (company.outreach_channel !== "portal_only" && company.contacts?.[0]?.email && !company.trackerUrl && !company.tracker_url) email.push(company);
     else website.push(company);
   }
   return { email, website };
@@ -33,4 +33,10 @@ export async function prepareBatch(items, prepare, onProgress) {
   }
   await Promise.all(Array.from({ length: Math.min(items.length, DRAFT_PREPARE_CONCURRENCY) }, worker));
   return responses;
+}
+
+export function isDraftEligibleForBatch(draft, campaign) {
+  if (campaign?.outreach_mode !== "auto_send") return true;
+  return draft.outreachChannel === "direct_email" && Number.isInteger(draft.matchScore)
+    && draft.matchScore >= (campaign.min_match_score ?? 50) && draft.matchScore <= 100;
 }

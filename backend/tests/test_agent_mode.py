@@ -690,11 +690,11 @@ class TestOAuthFailClosedAndEmailAutomation(unittest.TestCase):
             self.assertEqual(fu.json()["status"], "Drafted")
             self.assertFalse(fu.json()["recipientVerified"])
 
-            # 5. Atomic shared 25/day IST cap rejects 26th reservation
+            # 5. Atomic shared daily IST cap rejects the next reservation
             from services.send_queue import DAILY_SEND_LIMIT, reserve_daily_ist_cap
             loop = asyncio.new_event_loop()
             try:
-                # 1 send already recorded above; fill remaining 24
+                # 1 send already recorded above; fill the remaining daily capacity
                 for _ in range(DAILY_SEND_LIMIT - 1):
                     loop.run_until_complete(reserve_daily_ist_cap("buyer_uid"))
                 with self.assertRaises(HTTPException) as cap_err:
@@ -777,12 +777,12 @@ class TestGoogleConnectionCapabilities(unittest.TestCase):
         }
         with patch.dict(os.environ, urls, clear=True):
             self.assertEqual(google_connection_capabilities(), {
-                "gmail": False, "calendar": False, "scheduledEmail": False,
+                "google": False, "gmail": False, "calendar": False, "scheduledEmail": False,
             })
             with patch.dict(os.environ, {
                 "SECRET_KEY": "fixture", "GOOGLE_OAUTH_CLIENT_ID": "fixture",
                 "GOOGLE_OAUTH_CLIENT_SECRET": "fixture",
             }):
                 self.assertEqual(google_connection_capabilities(), {
-                    "gmail": True, "calendar": False, "scheduledEmail": False,
+                    "google": True, "gmail": True, "calendar": True, "scheduledEmail": False,
                 })

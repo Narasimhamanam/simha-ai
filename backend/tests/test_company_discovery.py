@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from routes.agent_mode import Campaign
-from services import company_discovery as discovery
+from services import company_discovery as discovery, contact_enrichment
 from services.city_catalog import CITIES, normalize_locations
 
 
@@ -89,13 +89,14 @@ def test_never_guess_published_application_address(markup, expected):
 
 
 def test_tracker_leads_are_city_filtered_and_website_only(monkeypatch):
-    url = "https://careers.example.test/listing/1"
-    official = dict(name="Example Tech", title="Software Engineer Intern", location="Bengaluru", url=url,
-                    source="Official careers", contact={"email": "careers@example.test", "source": url})
+    monkeypatch.setattr(contact_enrichment, "domain_mx_status", AsyncMock(return_value="mx_present"))
+    url = "https://stripe.com/jobs/listing/1"
+    official = dict(name="Stripe", title="Software Engineer Intern", location="Bengaluru", url=url,
+                    source="Official careers", contact={"email": "careers@stripe.com", "source": url})
     lead = dict(name="Another Tech", title="Software Developer Intern", location="Hyderabad", url="https://example.org/jobs/2",
                 source="GitHub tracker", trackerUrl="https://github.com/example/tracker",
                 contact={"email": "untrusted@example.org", "source": url})
-    duplicate = {**lead, "name": "example-tech", "title": official["title"],
+    duplicate = {**lead, "name": "stripe", "title": official["title"],
                  "url": official["url"], "location": official["location"]}
     wrong_city = {**lead, "name": "Outside City", "location": "Chennai"}
     monkeypatch.setattr(discovery, "_public_postings", AsyncMock(return_value=([official], len(discovery.BOARDS))))
@@ -103,16 +104,18 @@ def test_tracker_leads_are_city_filtered_and_website_only(monkeypatch):
     monkeypatch.setattr(discovery, "_tracker_postings", source)
     result = asyncio.run(discovery.search_companies("Software Developer", ["Bengaluru", "Hyderabad"], include_trackers=True))
     assert result["trackersChecked"] == 2
-    assert [row["name"] for row in result["companies"]] == ["Example Tech", "Another Tech"]
-    assert result["companies"][0]["contacts"] == [official["contact"]]
+    assert [row["name"] for row in result["companies"]] == ["Stripe", "Another Tech"]
+    assert result["companies"][0]["contacts"] == [{**official["contact"], "mailDomainStatus": "mx_present"}]
     assert result["companies"][1]["contacts"] == []
     assert result["companies"][1]["availability"] == "check_on_company_site"
     direct = asyncio.run(discovery.search_companies("Software Developer", ["Bengaluru", "Hyderabad"]))
-    assert [row["name"] for row in direct["companies"]] == ["Example Tech"]
+    assert [row["name"] for row in direct["companies"]] == ["Stripe"]
     assert source.await_count == 1
 
 
 def test_multiple_roles_at_same_employer_and_no_repeat_by_city(monkeypatch):
+    monkeypatch.setattr(contact_enrichment, "employer_contact_pages", AsyncMock(return_value={}))
+    monkeypatch.setattr(contact_enrichment, "domain_mx_status", AsyncMock(return_value="mx_present"))
     url = "https://www.breeur.com/careers/"
     first = dict(name="Breeur Solutions", title="Software Engineer",
                  location="Bengaluru, Hyderabad", url=url, source="Official careers")
@@ -130,6 +133,7 @@ def test_multiple_roles_at_same_employer_and_no_repeat_by_city(monkeypatch):
 
 
 def test_fresh_recheck_uses_fixed_employer_source_and_exact_listing_title(monkeypatch):
+    monkeypatch.setattr(discovery, "domain_mx_status", AsyncMock(return_value="mx_present"))
     url = "https://www.breeur.com/careers/"
     draft = {
         "company": "Breeur Solutions", "listingTitle": "Software Engineer",

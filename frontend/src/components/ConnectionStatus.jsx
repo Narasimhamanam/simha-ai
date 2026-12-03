@@ -66,3 +66,6 @@ export default function ConnectionStatus() {
     </div>
   );
 }
+
+// Workspace authorization is distinct from the connectivity toast above.
+export { default as GoogleConnectionPanel, SettingsGoogleConnection } from "./GoogleConnectionPanel";

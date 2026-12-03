@@ -106,7 +106,13 @@ def _row(company, title, location, raw_url, source, tracker):
     url = _posting_url(name, raw_url)
     if not url:
         return None
+    employer_domains = {
+        "adobe": "adobe.com", "american express": "americanexpress.com", "google": "google.com",
+        "juspay": "juspay.in", "microsoft": "microsoft.com", "qualcomm": "qualcomm.com", "rubrik": "rubrik.com",
+    }
+    domain = employer_domains.get(name.casefold())
     return {
+        **({"domain": domain} if domain else {}),
         "name": name, "title": title, "location": location, "url": url,
         "source": source, "contact": None, "trackerUrl": tracker,
     }
