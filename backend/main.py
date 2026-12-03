@@ -453,7 +453,8 @@ async def generate_email(request: EmailDraftRequest, req: Request, user: dict = 
 
 
     try:
-        draft = generate_email_draft(
+        draft = await asyncio.to_thread(
+            generate_email_draft,
             prompt=request.prompt.strip(),
             sender_name=request.sender_name or "",
             recipient_name=request.recipient_name or "",
@@ -462,7 +463,7 @@ async def generate_email(request: EmailDraftRequest, req: Request, user: dict = 
             tone=request.tone or "professional",
             additional_instructions=request.additional_instructions or "",
         )
-        receipt["used"] = True
+        receipt["used"] = draft.get("draft_source") != "template"
         return draft
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Email draft failed: {str(exc)}")
