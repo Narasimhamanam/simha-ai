@@ -7,14 +7,13 @@ import {
   ImageIcon,
   Globe,
   Rocket,
-  
-  Zap,
+
   Check,
-  ChevronRight,
+
   
   ArrowUpRight,
 } from "lucide-react";
-import SimhaCanvas3D from "../components/3d/SimhaCanvas3D";
+
 import SimhaLogo from "../components/SimhaLogo";
 import { formatInr, usePlans } from "../config/plans";
 
@@ -141,59 +140,23 @@ export default function LandingPage({ onStartFree, onGetPass, onOpenLegal }) {
       </header>
 
       {/* ── HERO SECTION ── */}
-      <section className="relative pt-12 pb-20 px-6 overflow-hidden">
-        <div className="max-w-5xl mx-auto flex flex-col items-center text-center relative z-10">
-          
-          {/* Badge */}
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--primary)] mb-6 shadow-sm">
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--primary)] animate-pulse" />
-            <span>Independent AI Workspace — Multi-Agent Suite</span>
+      <section className="liquid-hero">
+        <div className="liquid-intro">
+          <h1>What are you<br /><em>working on?</em></h1>
+          <p>Bring a question, a document, or a few lines of code. Find the right Simha agent for the task.</p>
+          <div className="flex flex-wrap items-center gap-4">
+            <button onClick={onStartFree} className="btn-simha inline-flex items-center gap-2">Start free <ArrowUpRight size={17} /></button>
+            <a href="#agents" className="liquid-link">Explore agents</a>
           </div>
-
-          {/* Headline */}
-          <h1 className="text-4xl sm:text-6xl lg:text-7xl font-black tracking-tight leading-[1.08] mb-6 max-w-3xl">
-            Simha AI <br />
-            <span className="text-simha-gradient">Your Intelligent Multi-Agent Platform.</span>
-          </h1>
-
-          {/* Subtitle */}
-          <p className="text-sm sm:text-base text-[var(--text)] max-w-2xl leading-relaxed mb-8">
-            Chat, code, study, analyze documents, understand images, and get more done with Simha AI.
-            High-speed multi-agent intelligence engineered for modern productivity.
-          </p>
-
-          {/* CTAs */}
-          <div className="flex flex-col sm:flex-row items-center gap-3 w-full max-w-md justify-center mb-10">
-            <button
-              onClick={onStartFree}
-              className="btn-simha w-full sm:w-auto px-7 py-3 text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-[var(--primary-glow)]"
-            >
-              <span>Start Free</span>
-              <ChevronRight size={15} />
-            </button>
-            <button
-              onClick={onGetPass}
-              className="w-full sm:w-auto px-6 py-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] text-xs font-semibold text-[var(--text)] flex items-center justify-center gap-2 transition"
-            >
-              <Zap size={14} className="text-[var(--primary)]" />
-              <span>Upgrade to {monthly.name} — {formatInr(monthly.amount)}</span>
-            </button>
-          </div>
-
-          {/* 3D Visual Simha Guardian */}
-          <div className="w-full max-w-xl h-64 sm:h-72 my-2">
-            <SimhaCanvas3D mode="login" />
-          </div>
-
-          {/* Transparency Disclaimer Pill */}
-          <div className="mt-4 p-3 rounded-xl border border-[var(--border)] bg-[rgb(var(--text-rgb)/0.02)] max-w-xl text-[11px] text-[var(--muted)] leading-relaxed">
-            <strong className="text-[var(--text)]">Legal Notice:</strong> Simha AI is an independent AI application and is not affiliated with or endorsed by OpenAI, Google, or Anthropic.
-          </div>
+        </div>
+        <div className="liquid-art" aria-hidden="true">
+          <div className="liquid-orbit" />
+          <img src="/favicon.svg" alt="" width="154" height="154" />
         </div>
       </section>
 
       {/* ── CAPABILITIES GRID ── */}
-      <section className="py-20 px-6 border-t border-[var(--border)] bg-[var(--surface)]/50">
+      <section id="agents" className="py-20 px-6 border-t border-[var(--border)] bg-[var(--surface)]/50">
         <div className="max-w-6xl mx-auto">
           <div className="text-center max-w-2xl mx-auto mb-14">
             <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight mb-3">
