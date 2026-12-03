@@ -32,7 +32,7 @@ import API from "../services/api";
 import { startKeepAlive, stopKeepAlive } from "../services/keepAlive";
 import { AlertCircle, Sparkles } from "lucide-react";
 
-import { PAGE_PATHS, resolvePageFromLocation } from "../services/workspaceRoutes";
+import { PAGE_PATHS, resolveLegalTab, resolvePageFromLocation } from "../services/workspaceRoutes";
 
 export default function Home() {
   const { theme } = useTheme();
@@ -55,7 +55,7 @@ export default function Home() {
 
   // Determine initial page based on URL and sync history
   const [currentPage, setCurrentPageState] = useState(() => resolvePageFromLocation(window.location));
-  const [legalTab, setLegalTab] = useState("terms");
+  const [legalTab, setLegalTab] = useState(() => resolveLegalTab(window.location.pathname));
 
   const setCurrentPage = useCallback((page, { replace = false } = {}) => {
     const targetPage = Object.hasOwn(PAGE_PATHS, page) ? page : "chat";
@@ -71,7 +71,9 @@ export default function Home() {
 
   useEffect(() => {
     const onPopState = () => {
-      setCurrentPageState(resolvePageFromLocation(window.location));
+      const page = resolvePageFromLocation(window.location);
+      if (page === "legal") setLegalTab(resolveLegalTab(window.location.pathname));
+      setCurrentPageState(page);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -328,7 +330,7 @@ export default function Home() {
     if (currentPage === "legal") {
       return (
         <div className="h-screen flex flex-col bg-[var(--bg)] text-[var(--text)]">
-          <LegalPages initialTab={legalTab} onBack={() => setCurrentPage("chat")} />
+          <LegalPages key={legalTab} initialTab={legalTab} onBack={() => setCurrentPage("chat")} />
         </div>
       );
     }
@@ -496,7 +498,7 @@ export default function Home() {
         )}
 
         {currentPage === "legal" && (
-          <LegalPages initialTab={legalTab} onBack={() => setCurrentPage("chat")} />
+          <LegalPages key={legalTab} initialTab={legalTab} onBack={() => setCurrentPage("chat")} />
         )}
 
         {currentPage === "documents" && (

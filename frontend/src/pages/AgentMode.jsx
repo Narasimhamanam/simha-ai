@@ -8,6 +8,8 @@ import OpeningEvidence from "../components/OpeningEvidence";
 import { MAX_EMAIL_BATCH, isDraftEligibleForBatch, prepareBatch, splitDiscoveryResults, toggleBatchSelection } from "../services/agentBatch";
 
 import AgentBatchStatus from "../components/AgentBatchStatus";
+import AgentOutreachActions from "../components/AgentOutreachActions";
+import { outreachReadiness, visibleWebsiteOpenings } from "../services/agentOutreachWorkflow";
 import {
   canApprovePreview, findWebsiteApplication, isBatchInProgress, listingKey, listingTitle,
   mostRelevantBatch, normalizeWebsiteApplications, parseAgentTimestamp, readTabValue, writeTabValue,
@@ -83,6 +85,7 @@ export default function AgentMode({ navigate, onReauth }) {
   const [scheduleInputs, setScheduleInputs] = useState({});
 
   const [discovery, setDiscovery] = useState(null);
+  const [websiteExpanded, setWebsiteExpanded] = useState(false);
   const [selectedListings, setSelectedListings] = useState([]);
   const [selectedDrafts, setSelectedDrafts] = useState([]);
   const [persistedBatch, setPersistedBatch] = useState(null);
@@ -97,6 +100,12 @@ export default function AgentMode({ navigate, onReauth }) {
   const batchReview = persistedBatch?.status === "previewed";
   const batchInProgress = isBatchInProgress(persistedBatch);
   const [prepareProgress, setPrepareProgress] = useState(null);
+  const [outreachError, setOutreachError] = useState("");
+  const [batchDeliveryReason, setBatchDeliveryReason] = useState("");
+  const [batchCapacity, setBatchCapacity] = useState(null);
+  const outreachHeadingRef = useRef(null);
+  const exactReviewRef = useRef(null);
+  const websiteHeadingRef = useRef(null);
   const [draftForm, setDraftForm] = useState({
     company: "",
     recipient: "",
@@ -114,6 +123,7 @@ export default function AgentMode({ navigate, onReauth }) {
   const [pendingAction, setPendingAction] = useState("");
   const operationLock = useRef(false);
   const resumeInputRef = useRef(null);
+  const resumeUploadButtonRef = useRef(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
 
@@ -142,6 +152,8 @@ export default function AgentMode({ navigate, onReauth }) {
     setCalendarConnected(Boolean(data.calendarConnected));
     setGoogleLegacy(Boolean(data.gmailConnected || data.calendarConnected));
     setCapabilities(data.capabilities || {});
+    setBatchDeliveryReason(data.outreachDeliveryReason || "");
+    setBatchCapacity(data.batchCapacity || null);
     setProviderLeadsAvailable(data.contactProviderLeadsEnabled === true);
     setDailyCap({ used: data.dailyUsed || 0, limit: data.dailyLimit || 25 });
     const results = await Promise.allSettled([
@@ -289,6 +301,10 @@ export default function AgentMode({ navigate, onReauth }) {
       });
       setResumeMeta(data);
       setSelectedDrafts([]);
+      if (selectedListings.length) {
+        setOutreachError("");
+        focusWorkflow(outreachHeadingRef);
+      }
     }, "Résumé uploaded and text extracted.", "Uploading résumé…");
   }
 
@@ -433,6 +449,8 @@ export default function AgentMode({ navigate, onReauth }) {
 
   function resetBatch() {
     setDiscovery(null);
+    setWebsiteExpanded(false);
+    setOutreachError("");
     setSelectedListings([]);
     setSelectedDrafts([]);
     setPersistedBatch(null);
@@ -451,7 +469,8 @@ export default function AgentMode({ navigate, onReauth }) {
 
   function handlePrepareBatch() {
     const listings = emailListings.filter((item) => selectedListings.includes(listingKey(item))).slice(0, MAX_EMAIL_BATCH);
-    if (!listings.length || busy || batchReview || !resumeMeta?.attachmentVersion) return;
+    if (busy || outreach.prepareReasons.length || !listings.length) return;
+    setOutreachError("");
     run(async () => {
       setPrepareProgress({ finished: 0, total: listings.length });
       let responses;
@@ -471,7 +490,8 @@ export default function AgentMode({ navigate, onReauth }) {
       setDrafts((items) => [...items.filter((item) => !prepared.some((draft) => item._id === draft._id)), ...prepared]);
       const recipients = new Set();
       setSelectedDrafts(ready.flatMap((draft) => {
-        if (!isDraftEligibleForBatch(draft, activeCampaign)) return [];
+        if (!draft.publishedApplication || draft.resumeVersion !== resumeMeta.attachmentVersion
+          || !isDraftEligibleForBatch(draft, activeCampaign)) return [];
         const recipient = draft.recipient?.toLowerCase();
         if (!recipient || recipients.has(recipient)) return [];
         recipients.add(recipient);
@@ -484,8 +504,12 @@ export default function AgentMode({ navigate, onReauth }) {
         const detail = result.reason?.response?.data?.detail;
         return [`${listings[index].name}: ${typeof detail === "string" ? detail : "could not prepare a draft"}`];
       });
-      if (errors.length) setError(errors.join(" · "));
-    });
+      const readyCount = recipients.size;
+      if (errors.length) setOutreachError(errors.join(" · "));
+      else if (!readyCount) setOutreachError("None of the prepared drafts are eligible for this batch. Check the published skills match, current résumé, and published recipient on each draft.");
+      else if (readyCount < ready.length) setOutreachError(`${readyCount} ready for review. Other drafts had the same recipient or did not meet auto-send requirements.`);
+      focusWorkflow(outreachHeadingRef);
+    }, "", "Preparing drafts…");
   }
 
   const applySavedBatch = useCallback((batch) => {
@@ -514,7 +538,10 @@ export default function AgentMode({ navigate, onReauth }) {
       if (!signal.aborted) setBatchRefreshError("Could not load saved batches. Refresh before approving a new batch.");
     });
     API.get(`/api/agent/campaigns/${selected}/openings`, { signal }).then(({ data }) => {
-      if (!signal.aborted && data) setDiscovery((current) => current || data);
+      if (!signal.aborted && data) {
+        setWebsiteExpanded(false);
+        setDiscovery((current) => current || data);
+      }
     }).catch(() => { /* Discovery still works with a fresh search. */ });
     API.get(`/api/agent/campaigns/${selected}/website-applications`, { signal }).then(({ data }) => {
       if (!signal.aborted) {
@@ -540,6 +567,9 @@ export default function AgentMode({ navigate, onReauth }) {
       setGmailConnected(Boolean(h.value.data.gmailConnected));
       setGmailEmail(h.value.data.gmailEmail || "");
       setDailyCap({ used: h.value.data.dailyUsed || 0, limit: h.value.data.dailyLimit || 25 });
+      setCapabilities(h.value.data.capabilities || {});
+      setBatchDeliveryReason(h.value.data.outreachDeliveryReason || "");
+      setBatchCapacity(h.value.data.batchCapacity || null);
     }
   }, []);
 
@@ -571,26 +601,41 @@ export default function AgentMode({ navigate, onReauth }) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [selected, pollingBatchId, busy, applySavedBatch, refreshAfterBatch]);
 
-  function handleBatchPreview() {
-    if (busy || batchReview || batchInProgress || batchRefreshError || loadedBatchCampaign !== selected || !gmailUsable || !gmailEmail
-      || !resumeMeta?.attachmentVersion || needsPacedPdf || !reviewedDrafts.length) return;
-    run(async () => {
-      const { data } = await API.post(`/api/agent/campaigns/${selected}/batches/preview`, {
-        drafts: reviewedDrafts.map((draft) => ({ id: draft._id, revision: draft.revision })),
-        resumeVersion: resumeMeta.attachmentVersion,
-        senderEmail: gmailEmail,
-      }, { skipRetry: true });
-      writeTabValue(campaignPreviewKey(selected), data.id);
-      applySavedBatch(data);
+  function focusWorkflow(ref) {
+    requestAnimationFrame(() => {
+      ref.current?.focus({ preventScroll: true });
+      ref.current?.scrollIntoView({ block: "center" });
     });
+  }
+
+  function handleBatchPreview() {
+    if (busy || outreach.previewReasons.length) return;
+    setOutreachError("");
+    run(async () => {
+      try {
+        const { data } = await API.post(`/api/agent/campaigns/${selected}/batches/preview`, {
+          drafts: reviewedDrafts.map((draft) => ({ id: draft._id, revision: draft.revision })),
+          resumeVersion: resumeMeta.attachmentVersion,
+          senderEmail: gmailEmail,
+        }, { skipRetry: true });
+        writeTabValue(campaignPreviewKey(selected), data.id);
+        applySavedBatch(data);
+        focusWorkflow(exactReviewRef);
+      } catch (err) {
+        const detail = err?.response?.data?.detail;
+        setOutreachError(typeof detail === "string" ? detail : "Could not prepare the exact preview. Your drafts were not sent.");
+        focusWorkflow(outreachHeadingRef);
+      }
+    }, "", "Preparing exact preview…");
   }
 
   function handleApproveBatch() {
     const batch = persistedBatch;
-    if (busy || approvalInFlight.current || capacityChanged || invalidPreview || batchRefreshError || !canApprovePreview(batch, {
+    if (busy || approvalInFlight.current || deliveryAvailable === false || capacityChanged || invalidPreview || batchRefreshError || !canApprovePreview(batch, {
       gmailUsable, gmailEmail, attachmentVersion: resumeMeta?.attachmentVersion, uncertain: batchUncertain,
     })) return;
     approvalInFlight.current = true;
+    setOutreachError("");
     // A lost response doesn't prove the server failed to approve. Persist the guard across reloads.
     writeTabValue(uncertainBatchKey(batch.id), "1");
     run(async () => {
@@ -624,7 +669,7 @@ export default function AgentMode({ navigate, onReauth }) {
         } catch {
           setBatchRefreshError("The saved batch status could not be confirmed. Check status again before approving.");
         }
-        throw approvalError;
+        setOutreachError(typeof detail === "string" ? detail : "Could not confirm approval. No second approval request was sent.");
       } finally {
         approvalInFlight.current = false;
       }
@@ -694,6 +739,8 @@ export default function AgentMode({ navigate, onReauth }) {
         skipRetry: true, params: withProvider ? { include_provider_leads: true } : undefined,
       });
       setDiscovery(data);
+      setWebsiteExpanded(false);
+      setOutreachError("");
       setSelectedListings([]);
     }, "", "Discovering companies…");
   }
@@ -941,6 +988,35 @@ export default function AgentMode({ navigate, onReauth }) {
   const needsPacedPdf = pacedCampaign && resumeMeta?.format?.toLowerCase() !== "pdf";
   const reviewedDrafts = sendableDrafts.filter((draft) => selectedDrafts.includes(draft._id) && isDraftEligibleForBatch(draft, activeCampaign));
   const selectedRecipients = new Set(reviewedDrafts.map((draft) => draft.recipient?.toLowerCase()));
+  const deliveryAvailable = persistedBatch?.deliveryAvailable === false || capabilities.outreachDelivery === false
+    ? false : persistedBatch?.deliveryAvailable ?? capabilities.outreachDelivery;
+  const outreach = outreachReadiness({
+    selectionCount: selectedListings.length, readyCount: reviewedDrafts.length, preparedCount: sendableDrafts.length,
+    hasResumeVersion: Boolean(resumeMeta?.attachmentVersion), gmailUsable, senderEmail: gmailEmail, needsPacedPdf,
+    batchReview, batchInProgress, loadingBatchStatus: loadedBatchCampaign !== selected, batchRefreshError,
+    deliveryAvailable, deliveryReason: persistedBatch?.deliveryReason || batchDeliveryReason,
+    capacity: persistedBatch?.capacity || batchCapacity,
+  });
+  const renderOutreachActions = () => (
+    <AgentOutreachActions
+      headingRef={outreachHeadingRef}
+      busy={busy}
+      selectionCount={selectedListings.length}
+      readyCount={reviewedDrafts.length}
+      prepareProgress={prepareProgress}
+      previewPending={pendingAction === "Preparing exact preview…"}
+      readiness={outreach}
+      error={outreachError}
+      batchReview={batchReview}
+      needsResumeAction={!resumeMeta?.attachmentVersion || needsPacedPdf}
+      resumeActionLabel={resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
+      onResume={() => focusWorkflow(resumeUploadButtonRef)}
+      onPrepare={handlePrepareBatch}
+      onReview={handleBatchPreview}
+      onOpenReview={() => focusWorkflow(exactReviewRef)}
+    />
+  );
+
   const capacityChanged = Boolean(batchReview && Math.max(0, dailyCap.limit - dailyCap.used) < persistedBatch.items.length);
 
   return (
@@ -1046,7 +1122,7 @@ export default function AgentMode({ navigate, onReauth }) {
                     )}
                     <input ref={resumeInputRef} type="file" hidden accept=".pdf,.docx,.txt" onChange={handleResumeUpload} disabled={busy} />
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" className={resumeMeta ? "btn-ghost" : "btn-primary"}
+                      <button ref={resumeUploadButtonRef} type="button" className={resumeMeta ? "btn-ghost" : "btn-primary"}
                         disabled={busy} aria-busy={pendingAction === "Uploading résumé…"} onClick={() => resumeInputRef.current?.click()}>
                         <AgentActionText active={pendingAction === "Uploading résumé…"}>
                           {pendingAction === "Uploading résumé…" ? pendingAction : resumeMeta ? "Replace résumé" : "Upload résumé"}
@@ -1217,6 +1293,7 @@ export default function AgentMode({ navigate, onReauth }) {
                         {discovery.searchDetails.resumeSkillsUsed > 0 && " · Compared against skills from your résumé"}
                       </p>
                     )}
+                    {renderOutreachActions()}
                     <section aria-label="Email applications" className="space-y-2">
                       <h4 className="font-semibold">Email applications</h4>
                       <p className="text-xs text-[var(--muted)]">
@@ -1247,17 +1324,15 @@ export default function AgentMode({ navigate, onReauth }) {
                       )}
                     </section>
                     {selectedListings.length > 0 && (
-                      <div className="space-y-2">
-                        {!resumeMeta?.attachmentVersion && <p className="text-sm">Upload or replace your résumé above so Simha can attach the original file.</p>}
-                        <button type="button" className="btn-primary"
-                          disabled={busy || !!batchReview || !resumeMeta?.attachmentVersion} onClick={handlePrepareBatch}>
-                          Prepare {selectedListings.length} tailored {selectedListings.length === 1 ? "draft" : "drafts"}
+                      !resumeMeta?.attachmentVersion ? (
+                        <button type="button" className="btn-primary" disabled={busy} onClick={() => focusWorkflow(resumeUploadButtonRef)}>
+                          {resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
                         </button>
-                      </div>
-                    )}
-
-                    {prepareProgress && (
-                      <p role="status" className="text-sm">Preparing drafts: {prepareProgress.finished}/{prepareProgress.total}. No email sent.</p>
+                      ) : (
+                        <button type="button" className="btn-ghost" onClick={() => focusWorkflow(outreachHeadingRef)}>
+                          Continue to prepare {selectedListings.length} selected {selectedListings.length === 1 ? "listing" : "listings"}
+                        </button>
+                      )
                     )}
 
                     {sendableDrafts.length > 0 && (
@@ -1277,13 +1352,7 @@ export default function AgentMode({ navigate, onReauth }) {
                             </span>
                           </label>
                         ))}
-                        <button type="button" className="btn-primary"
-                          disabled={busy || batchReview || batchInProgress || Boolean(batchRefreshError) || loadedBatchCampaign !== selected || !reviewedDrafts.length || !gmailUsable || !gmailEmail || needsPacedPdf}
-                          onClick={handleBatchPreview}>
-                          Preview batch ({reviewedDrafts.length})
-                        </button>
-                        {!gmailUsable && <p className="text-xs">Connect Google with Gmail access to preview and approve sending. You can still prepare drafts.</p>}
-                        {needsPacedPdf && <p className="text-xs">Upload a PDF résumé to preview an auto-send batch.</p>}
+                        <button type="button" className="btn-ghost" onClick={() => focusWorkflow(outreachHeadingRef)}>Back to email application steps</button>
                       </section>
                     )}
 
@@ -1299,6 +1368,10 @@ export default function AgentMode({ navigate, onReauth }) {
                         capacityChanged={capacityChanged}
                         invalidPreview={invalidPreview}
                         refreshError={batchRefreshError}
+                        deliveryAvailable={deliveryAvailable}
+                        deliveryNote={outreach.deliveryNote}
+                        actionError={outreachError}
+                        headingRef={exactReviewRef}
                         onApprove={handleApproveBatch}
                         onRefresh={handleCheckBatchStatus}
                         onCancel={handleCancelBatch}
@@ -1312,13 +1385,13 @@ export default function AgentMode({ navigate, onReauth }) {
 
                     {(discovery || websiteApplications.length > 0 || applicationsLoadError) && (
                       <section aria-label="Apply on company site" className="space-y-3">
-                        <h4 className="font-semibold">Apply on company site</h4>
+                        <h4 ref={websiteHeadingRef} tabIndex={-1} className="font-semibold">Apply on company site</h4>
                         <p className="text-xs text-[var(--muted)]">Apply with the employer directly, then mark the listing here to keep track. Simha does not submit website applications.</p>
                         {applicationsLoadError && <p role="alert" className="text-sm">{applicationsLoadError}</p>}
                         {discovery && websiteListings.length === 0 && <p className="text-sm">No website-only listings found for this search.</p>}
                         {websiteListings.length > 0 && (
-                          <div className="grid gap-2 sm:grid-cols-2">
-                            {websiteListings.map((c) => {
+                          <div id="website-opening-results" className="grid gap-2 sm:grid-cols-2">
+                            {visibleWebsiteOpenings(websiteListings, websiteExpanded).map((c) => {
                               const applied = findWebsiteApplication(websiteApplications, c);
                               return <article key={listingKey(c)} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
                                 <h5 className="font-semibold">{c.name}</h5>
@@ -1337,6 +1410,20 @@ export default function AgentMode({ navigate, onReauth }) {
                                 )}
                               </article>;
                             })}
+                          </div>
+                        )}
+                        {websiteListings.length > 5 && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-xs text-[var(--muted)]" role="status">
+                              Showing {visibleWebsiteOpenings(websiteListings, websiteExpanded).length} of {websiteListings.length} website openings.
+                            </p>
+                            <button type="button" className="btn-ghost" aria-controls="website-opening-results" aria-expanded={websiteExpanded}
+                              onClick={() => {
+                                setWebsiteExpanded(!websiteExpanded);
+                                if (websiteExpanded) focusWorkflow(websiteHeadingRef);
+                              }}>
+                              {websiteExpanded ? "Show less" : "Show more"}
+                            </button>
                           </div>
                         )}
                         {websiteApplications.length > 0 && (

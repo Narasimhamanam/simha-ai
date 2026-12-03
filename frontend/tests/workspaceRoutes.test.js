@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PAGE_PATHS, resolvePageFromLocation } from "../src/services/workspaceRoutes.js";
+import { PAGE_PATHS, resolveLegalTab, resolvePageFromLocation } from "../src/services/workspaceRoutes.js";
 
 const resolve = (pathname, search = "") => resolvePageFromLocation({ pathname, search });
 
@@ -22,4 +22,12 @@ test("unrelated query values and path prefixes do not open callback pages", () =
   assert.equal(resolve("/pricing", "?next=order_id"), "pricing");
   assert.equal(resolve("/", "?next=oauth=gmail"), "chat");
   assert.equal(resolve("/payment/status-extra"), "chat");
+});
+
+
+test("public policy URLs resolve directly without requiring navigation from a signed-in view", () => {
+  assert.equal(resolve("/privacy"), "legal");
+  assert.equal(resolve("/terms"), "legal");
+  assert.equal(resolveLegalTab("/privacy/"), "privacy");
+  assert.equal(resolveLegalTab("/terms"), "terms");
 });

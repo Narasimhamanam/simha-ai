@@ -161,12 +161,16 @@ async def home(user=Depends(agent_user)):
     from services.gmail_oauth import get_connection_status as gmail_status_fn
     from services.calendar_integration import is_connected as cal_connected
     from services.resume import get_resume_meta
+    from routes.agent_batches import batch_capacity, delivery_readiness
     from services.send_queue import get_daily_cap_status
     gmail_info = await gmail_status_fn(user["uid"])
     daily_cap = await get_daily_cap_status(user["uid"])
+    delivery = await delivery_readiness(db)
     return {
         "consented": bool(consent),
-        "capabilities": google_connection_capabilities(),
+        "capabilities": {**google_connection_capabilities(), "outreachDelivery": delivery["deliveryAvailable"]},
+        "outreachDeliveryReason": delivery["deliveryReason"],
+        "batchCapacity": await batch_capacity(user["uid"], daily=daily_cap),
         "contactProviderLeadsEnabled": (
             os.getenv("AGENT_CONTACT_PROVIDER_LEADS_ENABLED", "").strip().lower() == "true"
             and any(os.getenv(key, "").strip() for key in ("HUNTER_API_KEY", "APOLLO_API_KEY"))
@@ -860,8 +864,10 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     db, uid = _get_db(), user["uid"]
     camp = await require_active_campaign(db, uid, campaign)
     meta = await get_resume_meta(uid)
-    if not meta or not meta.get("attachmentVersion"):
+    if not meta:
         raise HTTPException(422, "Upload your résumé to make it available as an attachment.")
+    if not meta.get("attachmentVersion"):
+        raise HTTPException(422, "This résumé was saved without an email attachment. Replace it by uploading the original file in Agent Mode, then prepare the drafts again.")
     found = await search_companies(role=camp["role"], locations=camp["locations"], goal=camp["goal"])
     candidates = [row for row in found["companies"] if row["url"] == data.url and not row.get("trackerUrl")
                   and (not data.listingTitle or row["title"] == data.listingTitle)]

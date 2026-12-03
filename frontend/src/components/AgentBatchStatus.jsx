@@ -28,7 +28,7 @@ function statusTime(timestamp) {
 
 export default function AgentBatchStatus({
   batch, busy, gmailUsable, gmailEmail, attachmentVersion, uncertain, refreshError, capacityChanged, invalidPreview,
-  onApprove, onRefresh, onCancel,
+  onApprove, onRefresh, onCancel, deliveryAvailable, deliveryNote, actionError, headingRef,
 }) {
   const [now, setNow] = useState(Date.now);
   const previewed = batch.status === "previewed";
@@ -45,7 +45,7 @@ export default function AgentBatchStatus({
 
   return (
     <section aria-label={previewed ? "Review exact batch" : "Batch status"} className="rounded-xl border border-[var(--border)] p-4 space-y-3">
-      <h4 className="font-semibold">{previewed ? "Review exact batch" : "Batch status"}</h4>
+      <h4 ref={headingRef} tabIndex={-1} className="font-semibold">{previewed ? "Review exact batch" : "Batch status"}</h4>
       {!previewed && <p role="status">{statusLabels[batch.status] || batch.status}</p>}
       {paced && <p className="text-sm">Auto-send after approval. Approved emails are paced roughly 2–5 minutes apart, subject to hourly and daily limits.</p>}
       {nextSend && <p className="text-sm">Next eligible send: {nextSend}</p>}
@@ -56,6 +56,10 @@ export default function AgentBatchStatus({
       {refreshError && <p className="text-sm" role="alert">{refreshError}</p>}
       {previewed && (
         <>
+          <p className="text-sm font-medium">3. Approve only after reviewing the following emails. No email has been sent by opening this preview.</p>
+          {!!deliveryNote && <p role="status" className="text-sm">{deliveryNote}</p>}
+          {actionError && <p role="alert" className="text-sm">{actionError}</p>}
+          {!batch.items.length && <p className="text-sm">No drafts can be sent in this preview. Wait for the sending limits to reset, then create a new preview.</p>}
           <p className="text-sm break-words">From: {batch.senderEmail || "No Gmail sender connected"}</p>
           <p className="text-sm break-words">Attachment on every email: <strong>{batch.resumeFileName}</strong></p>
           <p className="text-xs text-[var(--muted)]">
@@ -96,7 +100,7 @@ export default function AgentBatchStatus({
       <div className="flex flex-wrap gap-2">
         {previewed && (
           <button type="button" className="btn-primary" onClick={onApprove}
-            disabled={busy || capacityChanged || invalidPreview || Boolean(refreshError) || !canApprovePreview(batch, { gmailUsable, gmailEmail, attachmentVersion, uncertain, now })}>
+            disabled={busy || deliveryAvailable === false || capacityChanged || invalidPreview || Boolean(refreshError) || !canApprovePreview(batch, { gmailUsable, gmailEmail, attachmentVersion, uncertain, now })}>
             {paced ? "Approve & queue" : "Approve & send"} {batch.items.length} with résumé
           </button>
         )}
