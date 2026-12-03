@@ -42,3 +42,22 @@ def test_extra_employer_board_delegates_to_verified_adapter(monkeypatch):
     board = Board("Example Employer", "Employer careers", "https://example.test/jobs")
     assert asyncio.run(_board_postings(c, board)) == rows
     source.assert_awaited_once_with(c, board.company, board.slug)
+
+
+
+def test_slow_employer_does_not_discard_fast_email_results(monkeypatch):
+    import asyncio
+    from services import company_discovery as discovery
+
+    async def fetch(_client, board):
+        if board.company == "Slow":
+            await asyncio.sleep(1)
+        return [{"name": board.company, "contact": {"email": "careers@example.test"}}]
+
+    monkeypatch.setattr(discovery, "_board_postings", fetch)
+    outcomes = asyncio.run(discovery._fetch_boards(object(), (
+        Board("Slow", "Employer careers", "slow"),
+        Board("Fast", "Employer careers", "fast"),
+    ), deadline=0.05))
+    assert isinstance(outcomes[0], asyncio.CancelledError)
+    assert outcomes[1][0]["name"] == "Fast"

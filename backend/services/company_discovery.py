@@ -299,6 +299,29 @@ async def _board_postings(client: httpx.AsyncClient, board: Board) -> list[dict]
     return result
 
 
+async def _fetch_boards(client: httpx.AsyncClient, boards=BOARDS, *, deadline: float = 15) -> list:
+    """Limit burst traffic and retain completed results even if some sources stall."""
+    gate = asyncio.Semaphore(4)
+    ordered = sorted(boards, key=lambda board: board.provider != "Employer careers")
+
+    async def get_board(board):
+        async with gate:
+            return await asyncio.wait_for(_board_postings(client, board), timeout=7)
+
+    tasks = [asyncio.create_task(get_board(board)) for board in ordered]
+    if not tasks:
+        return []
+    try:
+        _, pending = await asyncio.wait(tasks, timeout=deadline)
+        for task in pending:
+            task.cancel()
+        return await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+
+
 async def _public_postings() -> tuple[list[dict], int]:
     global _cache
     now = time.monotonic()
@@ -310,7 +333,7 @@ async def _public_postings() -> tuple[list[dict], int]:
             return _cache[1:]
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(8, connect=4), follow_redirects=False) as client:
-                outcomes = await asyncio.gather(*(_board_postings(client, board) for board in BOARDS), return_exceptions=True)
+                outcomes = await _fetch_boards(client)
         except (ImportError, OSError, ValueError) as exc:
             log.warning("Public employer board client unavailable (%s)", type(exc).__name__)
             _cache = (now + 60, [], 0)
