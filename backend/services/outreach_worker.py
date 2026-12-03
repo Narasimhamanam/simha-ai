@@ -1,0 +1,195 @@
+"""Runs only durable, expressly approved outreach batches, using Mongo leases."""
+import logging
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+from database import _get_db
+from services import send_queue
+
+log = logging.getLogger(__name__)
+LEASE = timedelta(minutes=3)
+PASS_LIMIT = 8
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _utc(value):
+    return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
+
+
+def _result(item, status, **detail):
+    return {"draftId": item["draftId"], "company": item["company"], "status": status, **detail}
+
+
+async def _acquire_owner(db, uid, token):
+    now = _now()
+    try:
+        await db.agent_outreach_locks.update_one(
+            {"_id": uid}, {"$setOnInsert": {"leaseUntil": now - LEASE}}, upsert=True)
+    except DuplicateKeyError:
+        pass
+    return await db.agent_outreach_locks.find_one_and_update(
+        {"_id": uid, "leaseUntil": {"$lte": now}},
+        {"$set": {"leaseToken": token, "leaseUntil": now + LEASE}},
+        return_document=ReturnDocument.AFTER)
+
+
+async def _heartbeat(db, batch, token):
+    now = _now()
+    if _utc(batch["executeBefore"]) <= now:
+        return False
+    owner = await db.agent_outreach_locks.update_one(
+        {"_id": batch["userId"], "leaseToken": token, "leaseUntil": {"$gt": now}},
+        {"$set": {"leaseUntil": now + LEASE}})
+    if not owner.matched_count:
+        return False
+    updated = await db.agent_outreach_batches.update_one(
+        {"_id": batch["_id"], "userId": batch["userId"], "status": "running",
+         "leaseToken": token, "leaseUntil": {"$gt": now}, "executeBefore": {"$gt": now},
+         "resumeRevoked": {"$ne": True}},
+        {"$set": {"leaseUntil": now + LEASE}})
+    return bool(updated.matched_count)
+
+
+async def _expire_interrupted(db, batch):
+    """Never resume an abandoned run. Read terminal evidence; hold in-flight sends for review."""
+    now = _now()
+    claim = await db.agent_outreach_batches.find_one_and_update(
+        {"_id": batch["_id"], "userId": batch["userId"], "status": batch["status"],
+         "leaseUntil" if batch["status"] in ("running", "recovering") else "executeBefore": {"$lte": now}},
+        {"$set": {"status": "recovering", "leaseUntil": now + LEASE, "recoveryToken": uuid4().hex}},
+        return_document=ReturnDocument.AFTER)
+    if not claim:
+        return None
+    known = {r["draftId"]: r for r in claim.get("results", [])}
+    for item in claim["items"]:
+        delivery = await db.agent_send_queue.find_one({
+            "outreachBatchId": batch["_id"], "draftId": item["draftId"], "userId": batch["userId"]})
+        state = (delivery or {}).get("status")
+        if state in ("queued", "sending"):
+            new_state = "review" if state == "sending" else "failed"
+            detail = ("Delivery outcome uncertain after worker interruption. Check Gmail Sent."
+                      if new_state == "review" else "Batch interrupted before delivery started.")
+            change = await db.agent_send_queue.update_one(
+                {"_id": delivery["_id"], "userId": batch["userId"], "status": state,
+                 "outreachBatchId": batch["_id"]},
+                {"$set": {"status": new_state, "lastError": detail, "updatedAt": now}})
+            if change.matched_count:
+                state = new_state
+            else:
+                delivery = await db.agent_send_queue.find_one({"_id": delivery["_id"], "userId": batch["userId"]})
+                state = (delivery or {}).get("status")
+        if state == "sent":
+            known[item["draftId"]] = _result(item, "sent")
+        elif state in ("review", "sending"):
+            known[item["draftId"]] = _result(item, "review", error="Delivery unconfirmed. Check Gmail Sent.")
+        elif item["draftId"] not in known:
+            known[item["draftId"]] = _result(item, "blocked", error="Approval expired or worker interrupted. Review again.")
+    results = list(known.values())
+    await db.agent_outreach_batches.update_one(
+        {"_id": batch["_id"], "userId": batch["userId"], "status": "recovering",
+         "recoveryToken": claim["recoveryToken"]},
+        {"$set": {"status": "interrupted", "results": results, "finishedAt": _now()}})
+    return {"id": batch["_id"], "status": "interrupted", "results": results}
+
+
+async def _run_approved(db, candidate):
+    uid, identifier, token = candidate["userId"], candidate["_id"], uuid4().hex
+    if not await _acquire_owner(db, uid, token):
+        return None
+    try:
+        now = _now()
+        batch = await db.agent_outreach_batches.find_one_and_update(
+            {"_id": identifier, "userId": uid, "status": "approved", "executeBefore": {"$gt": now}},
+            {"$set": {"status": "running", "leaseToken": token, "leaseUntil": now + LEASE, "startedAt": now}},
+            return_document=ReturnDocument.AFTER)
+        if not batch:
+            return None
+
+        async def live():
+            return await _heartbeat(db, batch, token)
+
+        results = []
+        for item in batch["items"]:
+            if not await live():
+                results.append(_result(item, "blocked", error="Approval window ended. Review again."))
+                continue
+            try:
+                legacy_key = "discovery:" + item["outreachKey"]
+                scoped_key = "outreach-opening:" + sha256(
+                    f'{item["company"].casefold()}:{item.get("listingUrl", "")}:{item.get("listingTitle", "").casefold()}'.encode()
+                ).hexdigest() if item.get("listingUrl") and item.get("listingTitle") else legacy_key
+                if scoped_key != legacy_key and await db.agent_send_queue.find_one({
+                    "userId": uid, "idempotencyKey": legacy_key, "status": {"$in": ["sent", "sending", "queued", "review"]},
+                }):
+                    raise HTTPException(409, "An earlier send is already recorded for this application.")
+                queued = await send_queue.enqueue(
+                    uid, draft_id=item["draftId"], campaign_id=batch["campaignId"], channel="email",
+                    recipient=item["recipient"], subject=item["subject"], body=item["body"],
+                    idempotency_key=scoped_key, outreach_batch_id=identifier,
+                    metadata={"revision": item["revision"], "resumeVersion": batch["resumeVersion"],
+                              "senderEmail": batch["senderEmail"]})
+                if queued.get("duplicate"):
+                    result = {**queued, "error": "An earlier delivery exists. No new email was started."}
+                else:
+                    # A worker-bound row can only enter the provider call through this guarded path.
+                    result = await send_queue.process_item(
+                        queued["id"], uid, None, outreach_batch_id=identifier, batch_guard=live,
+                        batch_snapshot=item)
+                detail = {k: result[k] for k in ("id", "error", "duplicate") if k in result}
+                status = "review" if result["status"] in ("review", "sending") else result["status"]
+                results.append(_result(item, status, **detail))
+            except HTTPException as exc:
+                results.append(_result(item, "blocked", error=str(exc.detail)))
+            updated = await db.agent_outreach_batches.update_one(
+                {"_id": identifier, "userId": uid, "status": "running", "leaseToken": token},
+                {"$set": {"results": results}})
+            if not updated.matched_count:
+                return None
+
+        sent = sum(result["status"] == "sent" for result in results)
+        status = "completed" if sent == len(results) else "partial" if sent or any(
+            r["status"] == "review" for r in results) else "blocked"
+        done = await db.agent_outreach_batches.update_one(
+            {"_id": identifier, "userId": uid, "status": "running", "leaseToken": token},
+            {"$set": {"status": status, "results": results, "finishedAt": _now()}})
+        return {"id": identifier, "status": status, "results": results} if done.matched_count else None
+    finally:
+        await db.agent_outreach_locks.update_one({"_id": uid, "leaseToken": token}, {"$set": {"leaseUntil": _now()}})
+
+
+async def process_outreach_batches(*, uid=None) -> list[dict]:
+    """Recover expired leases and process a bounded set of approvals. No live service setup."""
+    db = _get_db()
+    if db is None:
+        return []
+    owners = {"userId": uid} if uid else {}
+    now = _now()
+    batches = db.agent_outreach_batches
+    expired = await batches.find({
+        **owners, "status": {"$in": ["running", "recovering"]}, "leaseUntil": {"$lte": now},
+    }).to_list(PASS_LIMIT)
+    expired += await batches.find({
+        **owners, "status": "approved", "executeBefore": {"$lte": now},
+    }).to_list(PASS_LIMIT)
+    ready = await batches.find({
+        **owners, "status": "approved", "executeBefore": {"$gt": now},
+    }).sort("approvedAt", 1).to_list(PASS_LIMIT)
+    results = []
+    for action, candidates in ((_expire_interrupted, expired), (_run_approved, ready)):
+        for batch in candidates:
+            try:
+                result = await action(db, batch)
+                if result:
+                    results.append(result)
+            except Exception as exc:
+                # DB exceptions may carry full records. Log only the exception type.
+                log.warning("Outreach worker pass failed, awaiting lease recovery (%s)", type(exc).__name__)
+    return results

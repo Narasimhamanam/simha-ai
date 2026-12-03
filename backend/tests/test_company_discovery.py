@@ -95,7 +95,8 @@ def test_tracker_leads_are_city_filtered_and_website_only(monkeypatch):
     lead = dict(name="Another Tech", title="Software Developer Intern", location="Hyderabad", url="https://example.org/jobs/2",
                 source="GitHub tracker", trackerUrl="https://github.com/example/tracker",
                 contact={"email": "untrusted@example.org", "source": url})
-    duplicate = {**lead, "name": "example-tech"}
+    duplicate = {**lead, "name": "example-tech", "title": official["title"],
+                 "url": official["url"], "location": official["location"]}
     wrong_city = {**lead, "name": "Outside City", "location": "Chennai"}
     monkeypatch.setattr(discovery, "_public_postings", AsyncMock(return_value=([official], len(discovery.BOARDS))))
     source = AsyncMock(return_value=([lead, duplicate, wrong_city], 2))
@@ -109,3 +110,76 @@ def test_tracker_leads_are_city_filtered_and_website_only(monkeypatch):
     direct = asyncio.run(discovery.search_companies("Software Developer", ["Bengaluru", "Hyderabad"]))
     assert [row["name"] for row in direct["companies"]] == ["Example Tech"]
     assert source.await_count == 1
+
+
+def test_multiple_roles_at_same_employer_and_no_repeat_by_city(monkeypatch):
+    url = "https://www.breeur.com/careers/"
+    first = dict(name="Breeur Solutions", title="Software Engineer",
+                 location="Bengaluru, Hyderabad", url=url, source="Official careers")
+    second = {**first, "title": "Senior Software Engineer", "location": "Hyderabad"}
+    email_row = {**first, "contact": {"email": "jobs@breeur.com", "source": url}}
+    monkeypatch.setattr(discovery, "_public_postings", AsyncMock(return_value=(
+        [first, second, email_row], len(discovery.BOARDS),
+    )))
+    result = asyncio.run(discovery.search_companies("Software Developer", ["Bengaluru", "Hyderabad"], "Job"))
+    rows = result["companies"]
+    assert [(row["title"], row["location"], bool(row["contacts"])) for row in rows] == [
+        ("Software Engineer", "Bengaluru", True),
+        ("Senior Software Engineer", "Hyderabad", False),
+    ]
+
+
+def test_fresh_recheck_uses_fixed_employer_source_and_exact_listing_title(monkeypatch):
+    url = "https://www.breeur.com/careers/"
+    draft = {
+        "company": "Breeur Solutions", "listingTitle": "Software Engineer",
+        "listingUrl": url, "recipient": "jobs@breeur.com",
+    }
+    html_page = '''<section><h2>Roles open now.</h2>
+      <div class="job rv"><h3>Software Engineer</h3><div><span class="tag">Bengaluru</span></div>
+        <a href="mailto:jobs@breeur.com">Apply for This Position</a>
+      </div>
+      <div class="job rv"><h3>Senior Software Engineer</h3><div><span class="tag">Hyderabad</span></div>
+        <a href="mailto:senior@breeur.com">Apply for This Position</a>
+      </div>
+    </section>'''
+    response_status = 200
+    seen = []
+    real_client = httpx.AsyncClient
+
+    def handler(request):
+        seen.append(str(request.url))
+        assert request.headers["cache-control"] == "no-cache"
+        return httpx.Response(response_status, text=html_page, headers={"Content-Type": "text/html"})
+
+    def client(**kwargs):
+        assert kwargs.get("follow_redirects") is False
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(discovery.httpx, "AsyncClient", client)
+    for key in ("_public_postings", "_tracker_postings"):
+        monkeypatch.setattr(discovery, key, AsyncMock(side_effect=AssertionError("no cached or tracker data")))
+
+    async def reconcile(candidate=draft, cities=("Bengaluru", "Hyderabad")):
+        return await discovery.check_current_application_address("Software Developer", cities, "Job", candidate)
+
+    assert asyncio.run(reconcile()) is True
+    assert asyncio.run(reconcile({**draft, "listingTitle": ""})) is False
+    assert asyncio.run(reconcile({**draft, "listingTitle": "Senior Software Engineer"})) is False
+    assert asyncio.run(reconcile({**draft, "listingUrl": "https://arbitrary.example.test"})) is False
+    assert asyncio.run(reconcile(cities=("Hyderabad",))) is False
+    html_page = html_page.replace("mailto:jobs@breeur.com", "https://www.breeur.com/apply")
+    assert asyncio.run(reconcile()) is False
+    response_status = 503
+    assert asyncio.run(reconcile()) is False
+    assert seen == [url] * 7
+
+
+def test_unapproved_employer_cannot_trigger_fresh_request(monkeypatch):
+    def unexpected_client(**_):
+        raise AssertionError("Unknown employer must fail before external request")
+
+    monkeypatch.setattr(discovery.httpx, "AsyncClient", unexpected_client)
+    draft = {"company": "Unknown", "listingUrl": "https://unknown.example.test/opening",
+             "listingTitle": "Software Engineer", "recipient": "jobs@unknown.example.test"}
+    assert asyncio.run(discovery.check_current_application_address("Software Developer", ["Bengaluru"], "Job", draft)) is False

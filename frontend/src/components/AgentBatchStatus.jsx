@@ -1,0 +1,106 @@
+import { useEffect, useState } from "react";
+import { canApprovePreview, isBatchInProgress, parseAgentTimestamp } from "../services/persistedAgentBatches";
+
+const statusLabels = {
+  approved: "Approved. Waiting to start.",
+  running: "Sending only the emails you approved.",
+  recovering: "Checking the status of interrupted deliveries.",
+  completed: "Batch completed.",
+  partial: "Batch partially completed. Check each email’s result below.",
+  blocked: "Batch blocked. Check the results before creating another batch.",
+  interrupted: "Batch interrupted. Check Sent mail before trying again.",
+  cancelled: "Batch cancelled.",
+};
+
+const resultLabels = {
+  sent: "Accepted by Gmail",
+  pending: "Waiting",
+  blocked: "Not sent",
+  deferred: "Not sent",
+  uncertain: "Send unconfirmed",
+  review: "Send unconfirmed",
+};
+
+function statusTime(timestamp) {
+  const value = new Date(parseAgentTimestamp(timestamp));
+  return Number.isNaN(value.valueOf()) ? "" : value.toLocaleString();
+}
+
+export default function AgentBatchStatus({
+  batch, busy, gmailUsable, gmailEmail, attachmentVersion, uncertain, refreshError, capacityChanged, invalidPreview,
+  onApprove, onRefresh, onCancel,
+}) {
+  const [now, setNow] = useState(Date.now);
+  const previewed = batch.status === "previewed";
+  useEffect(() => {
+    if (!previewed) return;
+    const expires = parseAgentTimestamp(batch.expiresAt);
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, expires - Date.now() + 50) || 0);
+    return () => clearTimeout(timer);
+  }, [previewed, batch.expiresAt]);
+  const expired = parseAgentTimestamp(batch.expiresAt) <= now;
+  const detailsChanged = gmailEmail !== batch.senderEmail || attachmentVersion !== batch.resumeVersion;
+
+  return (
+    <section aria-label={previewed ? "Review exact batch" : "Batch status"} className="rounded-xl border border-[var(--border)] p-4 space-y-3">
+      <h4 className="font-semibold">{previewed ? "Review exact batch" : "Batch status"}</h4>
+      {!previewed && <p role="status">{statusLabels[batch.status] || batch.status}</p>}
+      {batch.message && <p className="text-xs">{batch.message}</p>}
+      {uncertain && (
+        <p className="text-sm" role="alert">Approval could not be confirmed. Check the saved status before taking another action. Do not approve this preview again.</p>
+      )}
+      {refreshError && <p className="text-sm" role="alert">{refreshError}</p>}
+      {previewed && (
+        <>
+          <p className="text-sm break-words">From: {batch.senderEmail || "No Gmail sender connected"}</p>
+          <p className="text-sm break-words">Attachment on every email: <strong>{batch.resumeFileName}</strong></p>
+          <p className="text-xs text-[var(--muted)]">
+            {batch.items.length} of {batch.selectedCount} selected drafts fit the current limits.
+            {batch.capacity && ` Remaining at preview: ${batch.capacity.hourlyRemaining} this hour, ${batch.capacity.dailyRemaining} today.`}
+          </p>
+          {batch.deferredCount > 0 && (
+            <p className="text-sm">{batch.deferredCount} remain as drafts. They are not scheduled or sent later automatically.</p>
+          )}
+          {!!statusTime(batch.expiresAt) && <p className="text-xs">Preview expires: {statusTime(batch.expiresAt)}</p>}
+          {expired && <p className="text-sm" role="status">This preview expired. Make a new preview to approve a batch.</p>}
+          {detailsChanged && <p className="text-sm" role="status">Your Gmail sender or résumé changed. Make a new preview before sending.</p>}
+          {capacityChanged && <p className="text-sm" role="status">Your available sending capacity changed. Make a new preview before sending.</p>}
+          {invalidPreview && !capacityChanged && <p className="text-sm" role="status">The server no longer accepts this preview. Make a new preview before sending.</p>}
+          {!gmailUsable && <p className="text-sm">Connect Gmail above before approving.</p>}
+          {batch.items.map((draft) => (
+            <article key={draft.draftId} className="rounded border border-[var(--border)] p-3 text-sm space-y-1 break-words">
+              <p><strong>{draft.company}</strong> · To: {draft.recipient}</p>
+              {draft.source && <a href={draft.source} target="_blank" rel="noreferrer" className="underline">Application email source</a>}
+              <p>Subject: {draft.subject}</p>
+              <p className="whitespace-pre-wrap break-words">{draft.body}</p>
+            </article>
+          ))}
+        </>
+      )}
+      {!previewed && batch.results?.length > 0 && (
+        <section aria-label="Batch results" className="space-y-1 text-sm">
+          <h5 className="font-semibold">Batch results</h5>
+          {batch.results.map((result) => (
+            <p key={result.draftId} className="break-words">
+              {result.company || batch.items?.find((item) => item.draftId === result.draftId)?.company || "Draft"}: {resultLabels[result.status] || result.status}
+              {result.error ? ` · ${result.error}` : ""}
+              {["uncertain", "review"].includes(result.status) ? " · Check Sent mail before retrying." : ""}
+            </p>
+          ))}
+        </section>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {previewed && (
+          <button type="button" className="btn-primary" onClick={onApprove}
+            disabled={busy || capacityChanged || invalidPreview || Boolean(refreshError) || !canApprovePreview(batch, { gmailUsable, gmailEmail, attachmentVersion, uncertain, now })}>
+            Approve &amp; send {batch.items.length} with résumé
+          </button>
+        )}
+        {(uncertain || isBatchInProgress(batch) || refreshError) &&
+          <button type="button" className="btn-ghost" disabled={busy} onClick={onRefresh}>Check batch status</button>}
+        {previewed && onCancel &&
+          <button type="button" className="btn-ghost" disabled={busy} onClick={onCancel}>Cancel preview</button>}
+      </div>
+    </section>
+  );
+}
