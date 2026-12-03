@@ -493,10 +493,13 @@ class TestEncryptionResumeCalendarAndDiscovery(unittest.TestCase):
 
     def test_company_discovery_never_invents_contacts(self):
         from services.company_discovery import search_companies
-        with patch.dict(os.environ, {"GOOGLE_SEARCH_CX": "", "GOOGLE_SEARCH_API_KEY": ""}, clear=False):
+        sample = {"name": "Example Employer", "title": "Software Engineer Intern",
+                  "location": "Guntur, India", "url": "https://example.org/jobs/123", "source": "Greenhouse"}
+        with patch("services.company_discovery._public_postings", AsyncMock(return_value=([sample], 1))):
             res = self.loop.run_until_complete(search_companies("SWE", ["Guntur"]))
-            self.assertFalse(res["configured"])
-            self.assertEqual(res["companies"], [])
+            self.assertTrue(res["configured"])
+            self.assertEqual(res["companies"][0]["contacts"], [])
+            self.assertEqual(res["companies"][0]["provenanceUrl"], sample["url"])
 
     def test_calendar_idempotency_returns_cached_event(self):
         from services.calendar_integration import create_event
