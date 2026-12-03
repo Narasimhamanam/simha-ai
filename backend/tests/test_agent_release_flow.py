@@ -173,7 +173,8 @@ def test_reviewed_discovery_batch_binds_sender_attachment_and_revision(api, monk
             {"email": "hiring@example.test", "source": "https://example.test/hiring"}]),
         dict(name="Form Only", url="https://example.test/third", title="Software Engineer", contacts=[]),
     ]
-    monkeypatch.setattr("services.company_discovery.search_companies", AsyncMock(return_value={"companies": listings}))
+    discovery = AsyncMock(return_value={"companies": listings})
+    monkeypatch.setattr("services.company_discovery.search_companies", discovery)
     monkeypatch.setattr("services.draft_generator.generate_outreach_draft", Mock(return_value={
         "subject": "For the engineering team", "body": "Hello, here is my interest in your listed role.",
     }))
@@ -193,7 +194,12 @@ def test_reviewed_discovery_batch_binds_sender_attachment_and_revision(api, monk
     identity["uid"] = "second-user"
     assert client.post(f"{base}/send-batch", json=body).status_code == 404
     identity["uid"] = "qa-user"
+    discovery.return_value = {"companies": []}
+    blocked = client.post(f"{base}/send-batch", json=body)
+    assert blocked.status_code == 200 and [item["status"] for item in blocked.json()["results"]] == ["blocked", "blocked"]
+    assert not db.agent_send_queue.docs
     sender.assert_not_called()
+    discovery.return_value = {"companies": listings}
     response = client.post(f"{base}/send-batch", json=body)
     assert response.status_code == 200, response.text
     assert [item["status"] for item in response.json()["results"]] == ["sent", "sent"]
@@ -226,3 +232,16 @@ def test_invalid_google_refresh_only_disconnects_revoked_credentials():
             asyncio.run(handle_refresh_error(response, db.gmail_oauth, uid, connection, "Gmail"))
         assert raised.value.status_code == expected
         assert bool(db.gmail_oauth.docs) is (expected != 403)
+
+
+def test_batch_limit_validated_by_server(api, monkeypatch):
+    from routes.agent_mode import BatchSendInput
+    client, _, _ = api
+    sender = AsyncMock(side_effect=AssertionError("Oversized batches must not reach Gmail."))
+    monkeypatch.setattr("services.gmail_oauth.send_email", sender)
+    body = {"drafts": [{"id": f"{i:032x}", "revision": 0} for i in range(20)],
+            "resumeVersion": "a" * 32, "senderEmail": "sender@example.test"}
+    assert len(BatchSendInput.model_validate(body).drafts) == 20
+    too_many = {**body, "drafts": [*body["drafts"], {"id": "b" * 32, "revision": 0}]}
+    assert client.post("/api/agent/campaigns/no-campaign/send-batch", json=too_many).status_code == 422
+    sender.assert_not_called()

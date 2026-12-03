@@ -33,6 +33,7 @@ async def agent_user(user=Depends(require_paid_plan)):
 
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Mode"])
+MAX_OUTREACH_BATCH = 20
 
 
 # ── Schemas ────────────────────────────────────────────────────────
@@ -211,7 +212,7 @@ async def discover_companies(
         locs = normalize_locations(locations.split(","))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
-    return await search_companies(role=role, locations=locs, goal=goal)
+    return await search_companies(role=role, locations=locs, goal=goal, include_trackers=True)
 
 
 # ── Campaigns ──────────────────────────────────────────────────────
@@ -729,7 +730,7 @@ class BatchDraftSelection(BaseModel):
 
 class BatchSendInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    drafts: list[BatchDraftSelection] = Field(min_length=1, max_length=5)
+    drafts: list[BatchDraftSelection] = Field(min_length=1, max_length=MAX_OUTREACH_BATCH)
     resumeVersion: str = Field(pattern=r"^[a-f0-9]{32}$")
     senderEmail: str = Field(min_length=3, max_length=254)
 
@@ -752,8 +753,8 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
         raise HTTPException(422, "Upload your résumé to make it available as an attachment.")
     found = await search_companies(role=camp["role"], locations=camp["locations"], goal=camp["goal"])
     listing = next((row for row in found["companies"] if row["url"] == data.url), None)
-    if not listing:
-        raise HTTPException(409, "This listing changed. Run discovery again.")
+    if not listing or listing.get("trackerUrl"):
+        raise HTTPException(409, "This employer email listing changed. Run discovery again.")
     contacts = listing.get("contacts", [])
     if len(contacts) != 1:
         raise HTTPException(422, "No published application email. Apply on the employer’s listing.")
@@ -761,11 +762,18 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     if await is_suppressed(uid, contact["email"]):
         raise HTTPException(422, "The published application email is suppressed.")
     outreach_key = sha256(f"{campaign}:{listing['name']}".encode()).hexdigest()
-    identifier = sha256(f"{uid}:{outreach_key}:{meta['attachmentVersion']}".encode()).hexdigest()
+    stem = f"{uid}:{outreach_key}:{meta['attachmentVersion']}"
+    identifier = sha256(f"{stem}:{data.url}:{contact['email']}".encode()).hexdigest()
     key = {"_id": identifier, "userId": uid}
     prior = await db.agent_drafts.find_one(key)
     if prior:
         return prior
+    legacy = await db.agent_drafts.find_one({
+        "_id": sha256(stem.encode()).hexdigest(), "userId": uid,
+        "recipient": contact["email"],
+    })
+    if legacy:
+        return legacy
     generated = await generate_draft_ai(
         campaign, GenerateDraftInput(company=listing["name"], companyUrl=listing["url"],
                                      recipientName=contact.get("name", ""), listingTitle=listing["title"]),
@@ -775,6 +783,8 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     if not current or current.get("attachmentVersion") != meta["attachmentVersion"]:
         raise HTTPException(409, "The résumé changed during drafting. Try again.")
     subject = " ".join(str(generated.get("subject") or "").split())[:200]
+    if contact.get("includeRoleInSubject") and listing["title"].casefold() not in subject.casefold():
+        subject = f"Application: {listing['title']}"[:200]
     body = str(generated.get("body") or "").strip()
     if not subject or not body or len(body) > 11800:
         raise HTTPException(502, "The draft couldn’t be prepared. Try again.")
@@ -783,7 +793,8 @@ async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user
     now = datetime.now(timezone.utc)
     row = {
         **key, "campaign": campaign, "company": listing["name"], "listingTitle": listing["title"],
-        "recipient": contact["email"], "source": contact["source"], "subject": subject, "body": body,
+        "recipient": contact["email"], "source": contact["source"], "listingUrl": listing["url"],
+        "subject": subject, "body": body,
         "revision": 0, "status": "Drafted", "recipientVerified": True, "publishedApplication": True,
         "outreachKey": outreach_key, "resumeVersion": meta["attachmentVersion"], "resumeFileName": meta["fileName"],
         "createdAt": now, "audit": [{"userId": uid, "action": "draftedFromPublicListing", "timestamp": now}],
@@ -803,7 +814,8 @@ async def send_discovery_batch(campaign: str, data: BatchSendInput, user=Depends
     from services.send_queue import enqueue, process_item, get_daily_cap_status, is_suppressed
 
     db, uid = _get_db(), user["uid"]
-    if not await db.agent_campaigns.find_one({"_id": campaign, "userId": uid}):
+    camp = await db.agent_campaigns.find_one({"_id": campaign, "userId": uid})
+    if not camp:
         raise HTTPException(404, "Campaign not found.")
     gmail = await get_connection_status(uid)
     if not gmail.get("connected") or not gmail.get("email") or gmail["email"] != data.senderEmail:
@@ -824,8 +836,13 @@ async def send_discovery_batch(campaign: str, data: BatchSendInput, user=Depends
     if len({draft["recipient"].lower() for draft in validated}) != len(validated):
         raise HTTPException(422, "Two selected companies use the same application email. Select only one.")
 
+    from services.company_discovery import has_current_application_address, search_companies
+    found = await search_companies(role=camp["role"], locations=camp["locations"], goal=camp["goal"])
+
     async def deliver(draft):
         try:
+            if not has_current_application_address(found["companies"], draft):
+                return {"status": "blocked", "error": "Could not reconfirm this opening and address from the employer."}
             if await is_suppressed(uid, draft["recipient"]):
                 return {"status": "blocked", "error": "Recipient is on your suppression list."}
             if draft["status"] == "Drafted":
