@@ -1,10 +1,27 @@
 import os
 import time
+import random
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from abc import ABC, abstractmethod
 from typing import Generator, List, Optional
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def retry_delay(exc, attempt):
+    headers = getattr(getattr(exc, "response", None), "headers", {})
+    hint = headers.get("retry-after")
+    if hint:
+        try:
+            return max(0.0, float(hint))
+        except ValueError:
+            try:
+                return max(0.0, (parsedate_to_datetime(hint) - datetime.now(timezone.utc)).total_seconds())
+            except (ValueError, TypeError, OverflowError):
+                pass
+    return random.uniform(0.25, 0.5) * 2 ** attempt
 
 
 class BaseAIProvider(ABC):
@@ -45,9 +62,9 @@ class GroqProvider(BaseAIProvider):
             "AI_FALLBACK_MODELS",
             "llama-3.3-70b-versatile,llama-3.1-8b-instant,mixtral-8x7b-32768,gemma2-9b-it",
         )
-        self.models_to_try = [m.strip() for m in raw_fallbacks.split(",") if m.strip()]
-        if self.default_model not in self.models_to_try:
-            self.models_to_try.insert(0, self.default_model)
+        self.models_to_try = list(dict.fromkeys(
+            [self.default_model] + [m.strip() for m in raw_fallbacks.split(",") if m.strip()]
+        ))
 
     def _get_client(self):
         from groq import Groq
@@ -64,7 +81,7 @@ class GroqProvider(BaseAIProvider):
         max_tokens: int = 2048,
         max_retries: int = 2,
     ) -> str:
-        return "".join(self.stream_generate(prompt, system_prompt, temperature, max_tokens))
+        return "".join(self.stream_generate(prompt, system_prompt, temperature, max_tokens, max_retries))
 
     def stream_generate(self, prompt, system_prompt=None, temperature=0.3, max_tokens=2048, max_retries=2):
         import logging
@@ -77,16 +94,9 @@ class GroqProvider(BaseAIProvider):
         if os.getenv("GROQ_API_KEY") or self.api_key:
             with self._get_client() as client:
                 models = list(self.models_to_try)
-                try:
-                    available = [m.id for m in client.models.list().data]
-                    preferred = [m for m in models if m in available]
-                    chat_models = [m for m in available if any(x in m.lower() for x in
-                                   ("llama", "gpt-oss", "qwen", "kimi", "gemma"))
-                                   and not any(x in m.lower() for x in ("guard", "safety", "embed", "tts"))]
-                    models = list(dict.fromkeys(preferred + chat_models))
-                except APIError as exc:
-                    log.warning("Groq catalog unavailable status=%s", getattr(exc, "status_code", None))
-                for model in models:
+                attempts = min(3, max(1, 1 + max_retries))
+                for attempt in range(attempts):
+                    model = models[min(attempt, len(models) - 1)]
                     try:
                         with client.chat.completions.create(model=model, messages=messages,
                                 max_completion_tokens=max_tokens, temperature=temperature, stream=True) as stream:
@@ -101,8 +111,15 @@ class GroqProvider(BaseAIProvider):
                         log.warning("Groq generation model=%s status=%s", model, status)
                         if emitted:
                             raise
-                        if status in (401, 403):
-                            break
+                        if status is not None and status not in (408, 429) and status < 500:
+                            raise
+                        if attempt + 1 >= attempts:
+                            raise
+                        delay = retry_delay(exc, attempt)
+                        if delay > 5:
+                            raise
+                        time.sleep(delay)
+            raise RuntimeError("Groq returned an empty reply.")
         key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
         if key:
             import httpx
