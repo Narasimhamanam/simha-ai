@@ -104,6 +104,7 @@ class GenerateDraftInput(BaseModel):
     companyUrl: str = Field(default="", max_length=2048)
     recipientName: str = Field(default="", max_length=200)
     recipientEmail: str = Field(default="", max_length=254)
+    listingTitle: str = Field(default="", max_length=240)
 
 
 class SuppressionInput(BaseModel):
@@ -257,7 +258,7 @@ async def generate_draft_ai(campaign: str, data: GenerateDraftInput, user=Depend
             resume_text=resume_text,
             company_name=data.company,
             company_url=data.companyUrl,
-            role=camp["role"],
+            role=data.listingTitle or camp["role"],
             goal=camp["goal"],
             recipient_name=data.recipientName,
             recipient_email=data.recipientEmail,
@@ -320,6 +321,8 @@ async def review(identifier: str, data: Review, user=Depends(agent_user)):
     draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid})
     if not draft:
         raise HTTPException(404, "Draft not found.")
+    if draft.get("publishedApplication") and data.recipient is not None and data.recipient != draft["recipient"]:
+        raise HTTPException(422, "The published application recipient cannot be changed on this draft.")
     if draft.get("revision") != data.revision:
         raise HTTPException(409, "Refresh the draft before reviewing it.")
     if draft.get("status") not in ("Drafted", "Approved"):
@@ -424,7 +427,10 @@ async def reapprove(identifier: str, data: ApprovalInput, user=Depends(agent_use
 # ── Gmail OAuth ────────────────────────────────────────────────────
 @router.post("/gmail/connect")
 async def gmail_connect(user=Depends(agent_user)):
-    from services.gmail_oauth import create_auth_url
+    from services.gmail_oauth import create_auth_url, get_connection_status
+    state = await get_connection_status(user["uid"])
+    if state["connected"]:
+        return state
     redirect_uri = os.getenv("GMAIL_OAUTH_REDIRECT_URI", "")
     if not redirect_uri:
         raise HTTPException(503, "Gmail OAuth redirect URI not configured.")
@@ -454,7 +460,9 @@ async def gmail_status(user=Depends(agent_user)):
 # ── Calendar OAuth & Events ────────────────────────────────────────
 @router.post("/calendar/connect")
 async def calendar_connect(user=Depends(agent_user)):
-    from services.calendar_integration import create_auth_url
+    from services.calendar_integration import create_auth_url, is_connected
+    if await is_connected(user["uid"]):
+        return {"connected": True}
     redirect_uri = os.getenv("CALENDAR_OAUTH_REDIRECT_URI", "")
     if not redirect_uri:
         raise HTTPException(503, "Calendar OAuth redirect URI not configured.")
@@ -506,6 +514,8 @@ async def send_draft(identifier: str, user=Depends(agent_user)):
     draft = await db.agent_drafts.find_one({"_id": identifier, "userId": user["uid"], "status": "Approved"})
     if not draft:
         raise HTTPException(404, "Approved draft not found.")
+    if draft.get("publishedApplication"):
+        raise HTTPException(409, "Review and send this draft from the résumé outreach batch.")
     if not draft.get("recipientVerified"):
         raise HTTPException(422, "Verify the recipient before sending.")
     if (draft.get("recipient") != draft.get("approvedRecipient") or
@@ -662,6 +672,8 @@ async def schedule_draft_send(identifier: str, data: ScheduleSendInput, user=Dep
     draft = await db.agent_drafts.find_one({"_id": identifier, "userId": uid, "status": "Approved"})
     if not draft:
         raise HTTPException(404, "Approved draft not found.")
+    if draft.get("publishedApplication"):
+        raise HTTPException(409, "Send this draft from the résumé outreach batch.")
     if not draft.get("recipientVerified"):
         raise HTTPException(422, "Verify the recipient before scheduling.")
     if (draft.get("recipient") != draft.get("approvedRecipient") or
@@ -702,3 +714,145 @@ async def process_user_due_jobs(user=Depends(agent_user)):
     from services.send_queue import process_due_jobs
     results = await process_due_jobs(uid=user["uid"])
     return {"processed": len(results), "results": results}
+
+
+class DiscoveryDraftInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class BatchDraftSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[a-f0-9]{32,64}$")
+    revision: int = Field(ge=0)
+
+
+class BatchSendInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    drafts: list[BatchDraftSelection] = Field(min_length=1, max_length=5)
+    resumeVersion: str = Field(pattern=r"^[a-f0-9]{32}$")
+    senderEmail: str = Field(min_length=3, max_length=254)
+
+
+@router.post("/campaigns/{campaign}/discovery-drafts", status_code=201)
+async def prepare_discovery_draft(campaign: str, data: DiscoveryDraftInput, user=Depends(agent_user)):
+    """Resolve recipient from a server-owned posting, never from model output or client input."""
+    from hashlib import sha256
+    from pymongo.errors import DuplicateKeyError
+    from services.company_discovery import search_companies
+    from services.resume import get_resume_meta
+    from services.send_queue import is_suppressed
+
+    db, uid = _get_db(), user["uid"]
+    camp = await db.agent_campaigns.find_one({"_id": campaign, "userId": uid})
+    if not camp:
+        raise HTTPException(404, "Campaign not found.")
+    meta = await get_resume_meta(uid)
+    if not meta or not meta.get("attachmentVersion"):
+        raise HTTPException(422, "Upload your résumé to make it available as an attachment.")
+    found = await search_companies(role=camp["role"], locations=camp["locations"], goal=camp["goal"])
+    listing = next((row for row in found["companies"] if row["url"] == data.url), None)
+    if not listing:
+        raise HTTPException(409, "This listing changed. Run discovery again.")
+    contacts = listing.get("contacts", [])
+    if len(contacts) != 1:
+        raise HTTPException(422, "No published application email. Apply on the employer’s listing.")
+    contact = contacts[0]
+    if await is_suppressed(uid, contact["email"]):
+        raise HTTPException(422, "The published application email is suppressed.")
+    outreach_key = sha256(f"{campaign}:{listing['name']}".encode()).hexdigest()
+    identifier = sha256(f"{uid}:{outreach_key}:{meta['attachmentVersion']}".encode()).hexdigest()
+    key = {"_id": identifier, "userId": uid}
+    prior = await db.agent_drafts.find_one(key)
+    if prior:
+        return prior
+    generated = await generate_draft_ai(
+        campaign, GenerateDraftInput(company=listing["name"], companyUrl=listing["url"],
+                                     recipientName=contact.get("name", ""), listingTitle=listing["title"]),
+        user,
+    )
+    current = await get_resume_meta(uid)
+    if not current or current.get("attachmentVersion") != meta["attachmentVersion"]:
+        raise HTTPException(409, "The résumé changed during drafting. Try again.")
+    subject = " ".join(str(generated.get("subject") or "").split())[:200]
+    body = str(generated.get("body") or "").strip()
+    if not subject or not body or len(body) > 11800:
+        raise HTTPException(502, "The draft couldn’t be prepared. Try again.")
+    if "attach" not in body.casefold():
+        body += "\n\nMy résumé is attached for your review."
+    now = datetime.now(timezone.utc)
+    row = {
+        **key, "campaign": campaign, "company": listing["name"], "listingTitle": listing["title"],
+        "recipient": contact["email"], "source": contact["source"], "subject": subject, "body": body,
+        "revision": 0, "status": "Drafted", "recipientVerified": True, "publishedApplication": True,
+        "outreachKey": outreach_key, "resumeVersion": meta["attachmentVersion"], "resumeFileName": meta["fileName"],
+        "createdAt": now, "audit": [{"userId": uid, "action": "draftedFromPublicListing", "timestamp": now}],
+    }
+    try:
+        await db.agent_drafts.insert_one(row)
+    except DuplicateKeyError:
+        return await db.agent_drafts.find_one(key)
+    return row
+
+
+@router.post("/campaigns/{campaign}/send-batch")
+async def send_discovery_batch(campaign: str, data: BatchSendInput, user=Depends(agent_user)):
+    """Approve only reviewed revisions and deliver one message per selected employer."""
+    from services.gmail_oauth import get_connection_status, send_email
+    from services.resume import get_resume_meta
+    from services.send_queue import enqueue, process_item, get_daily_cap_status, is_suppressed
+
+    db, uid = _get_db(), user["uid"]
+    if not await db.agent_campaigns.find_one({"_id": campaign, "userId": uid}):
+        raise HTTPException(404, "Campaign not found.")
+    gmail = await get_connection_status(uid)
+    if not gmail.get("connected") or not gmail.get("email") or gmail["email"] != data.senderEmail:
+        raise HTTPException(409, "Gmail isn’t connected to the reviewed sender. Check Agent Mode connections.")
+    meta = await get_resume_meta(uid)
+    if not meta or meta.get("attachmentVersion") != data.resumeVersion:
+        raise HTTPException(409, "Your résumé changed. Prepare and review new drafts.")
+    if len({entry.id for entry in data.drafts}) != len(data.drafts):
+        raise HTTPException(422, "Select distinct drafts.")
+    validated = []
+    for entry in data.drafts:
+        draft = await db.agent_drafts.find_one({"_id": entry.id, "userId": uid, "campaign": campaign})
+        if (not draft or not draft.get("publishedApplication") or not draft.get("recipientVerified")
+                or draft.get("resumeVersion") != data.resumeVersion or draft.get("revision") != entry.revision
+                or draft.get("status") not in ("Drafted", "Approved")):
+            raise HTTPException(409, "A draft changed or was already sent. Refresh and review the batch again.")
+        validated.append(draft)
+    if len({draft["recipient"].lower() for draft in validated}) != len(validated):
+        raise HTTPException(422, "Two selected companies use the same application email. Select only one.")
+
+    async def deliver(draft):
+        try:
+            if await is_suppressed(uid, draft["recipient"]):
+                return {"status": "blocked", "error": "Recipient is on your suppression list."}
+            if draft["status"] == "Drafted":
+                reviewed = await review(draft["_id"], Review(
+                    action="approve", subject=draft["subject"], body=draft["body"],
+                    revision=draft["revision"],
+                ), user)
+                revision = reviewed["revision"]
+            else:
+                if any(draft.get(k) != draft.get(approved) for k, approved in (
+                    ("recipient", "approvedRecipient"), ("subject", "approvedSubject"), ("body", "approvedBody"),
+                )):
+                    return {"status": "blocked", "error": "Draft changed since approval."}
+                revision = draft["revision"]
+            queued = await enqueue(
+                uid, draft_id=draft["_id"], campaign_id=campaign, channel="email", recipient=draft["recipient"],
+                subject=draft["subject"], body=draft["body"], idempotency_key=f"discovery:{draft['outreachKey']}",
+                metadata={"resumeVersion": data.resumeVersion, "revision": revision, "senderEmail": data.senderEmail},
+            )
+            if queued.get("duplicate"):
+                return queued
+            return await process_item(queued["id"], uid, lambda to, sub, body: send_email(uid, to, sub, body))
+        except HTTPException as exc:
+            return {"status": "blocked", "error": str(exc.detail)}
+
+    results = []
+    for draft in validated:
+        result = await deliver(draft)
+        results.append({"draftId": draft["_id"], "company": draft["company"], **result})
+    return {"results": results, "dailyCap": await get_daily_cap_status(uid)}

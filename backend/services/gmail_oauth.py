@@ -14,7 +14,7 @@ import json
 import os
 import secrets
 from datetime import datetime, timezone
-from email.mime.text import MIMEText
+from email.message import EmailMessage
 from urllib.parse import urlencode
 
 import httpx
@@ -135,15 +135,16 @@ async def exchange_code(uid: str, code: str, state: str, redirect_uri: str) -> d
                     connected_email = (info_resp.json().get("email") or "").strip().lower()
             except httpx.HTTPError:
                 connected_email = ""
-        if not connected_email and existing:
+        if not refresh and connected_email and connected_email != (existing or {}).get("email"):
+            raise HTTPException(409, "Google did not issue a refresh token for the selected Gmail account.")
+        if not connected_email and existing and not refresh:
             connected_email = existing.get("email", "")
 
     set_fields = {
         "scope": GMAIL_SCOPES,
         "connectedAt": datetime.now(timezone.utc),
     }
-    if connected_email:
-        set_fields["email"] = connected_email
+    set_fields["email"] = connected_email
     if refresh:
         set_fields["refreshToken"] = encrypt_token(refresh)
 
@@ -155,7 +156,7 @@ async def exchange_code(uid: str, code: str, state: str, redirect_uri: str) -> d
     return {"connected": True, "email": connected_email}
 
 
-async def _get_access_token(uid: str) -> str:
+async def _get_access_token(uid: str, expected_sender: str = "") -> str:
     """Get a fresh access token using the encrypted refresh token."""
     client_id, client_secret = _oauth_config()
     col = _oauth_col()
@@ -163,6 +164,8 @@ async def _get_access_token(uid: str) -> str:
     if not doc or not doc.get("refreshToken"):
         raise HTTPException(403, "Gmail is not connected. Connect Gmail in Agent Mode.")
 
+    if expected_sender and doc.get("email") != expected_sender:
+        raise HTTPException(409, "Gmail sender changed. Review the batch again.")
     refresh = decrypt_token(doc["refreshToken"])
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.post(TOKEN_ENDPOINT, data={
@@ -172,18 +175,40 @@ async def _get_access_token(uid: str) -> str:
             "grant_type": "refresh_token",
         })
     if resp.status_code != 200:
-        raise HTTPException(502, "Failed to refresh Gmail token. Reconnect Gmail.")
+        await handle_refresh_error(resp, col, uid, doc, "Gmail")
     return resp.json()["access_token"]
 
 
-async def send_email(uid: str, to: str, subject: str, body: str) -> dict:
-    """Send an email via Gmail API using the user's connected account."""
-    access_token = await _get_access_token(uid)
+async def handle_refresh_error(response, col, uid: str, doc: dict, service: str):
+    if response.status_code in (400, 401):
+        try:
+            error = response.json().get("error")
+        except (ValueError, AttributeError):
+            error = None
+        if error == "invalid_grant":
+            await col.delete_one({"_id": f"tokens:{uid}", "refreshToken": doc["refreshToken"]})
+            raise HTTPException(403, f"Google revoked or expired the {service} connection. Reconnect once in Agent Mode.")
+    raise HTTPException(503, f"Could not refresh {service} right now. Keep the connection and try again.")
 
-    msg = MIMEText(body, "plain", "utf-8")
+
+def encode_email(to: str, subject: str, body: str, attachment: tuple[bytes, str, str] | None = None) -> str:
+    msg = EmailMessage()
     msg["To"] = to
     msg["Subject"] = subject
-    raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+    msg.set_content(body)
+    if attachment:
+        raw, name, mime = attachment
+        main, sub = mime.split("/", 1)
+        msg.add_attachment(raw, maintype=main, subtype=sub, filename=name)
+    return base64.urlsafe_b64encode(msg.as_bytes()).decode()
+
+
+async def send_email(uid: str, to: str, subject: str, body: str, *,
+                     attachment=None, expected_sender: str = "") -> dict:
+    """Send using the same stored Gmail grant, never request consent for a send."""
+    access_token = (await _get_access_token(uid, expected_sender)
+                    if expected_sender else await _get_access_token(uid))
+    raw = encode_email(to, subject, body, attachment)
 
     try:
         async with httpx.AsyncClient(timeout=15) as client:

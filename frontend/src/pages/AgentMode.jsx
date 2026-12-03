@@ -44,6 +44,10 @@ export default function AgentMode({ navigate, onReauth }) {
   const [scheduleInputs, setScheduleInputs] = useState({});
 
   const [discovery, setDiscovery] = useState(null);
+  const [selectedListings, setSelectedListings] = useState([]);
+  const [selectedDrafts, setSelectedDrafts] = useState([]);
+  const [batchReview, setBatchReview] = useState(null);
+  const [batchResults, setBatchResults] = useState([]);
   const [draftForm, setDraftForm] = useState({
     company: "",
     recipient: "",
@@ -172,6 +176,14 @@ export default function AgentMode({ navigate, onReauth }) {
       const detail = err?.response?.data?.detail;
       const msg = typeof detail === "string" ? detail : detail?.message || "Agent Mode could not complete this action. Please retry.";
       setError(msg);
+      if (typeof detail === "string" && detail.includes("Google revoked or expired")) {
+        if (detail.includes("Gmail")) {
+          setGmailConnected(false);
+          setGmailEmail("");
+        } else {
+          setCalendarConnected(false);
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -188,6 +200,8 @@ export default function AgentMode({ navigate, onReauth }) {
         headers: { "Content-Type": "multipart/form-data" },
       });
       setResumeMeta(data);
+      setBatchReview(null);
+      setSelectedDrafts([]);
     }, "Résumé uploaded and text extracted.");
   }
 
@@ -195,6 +209,8 @@ export default function AgentMode({ navigate, onReauth }) {
     run(async () => {
       await API.delete("/api/agent/resume");
       setResumeMeta(null);
+      setBatchReview(null);
+      setSelectedDrafts([]);
     }, "Résumé deleted.");
   }
 
@@ -212,7 +228,7 @@ export default function AgentMode({ navigate, onReauth }) {
         locations: form.getAll("locations"),
       });
       setCampaigns((items) => [data, ...items]);
-      setDiscovery(null);
+      resetBatch();
       setDrafts([]);
       setQueue([]);
       setSelected(data._id);
@@ -230,8 +246,71 @@ export default function AgentMode({ navigate, onReauth }) {
       ]);
       setDrafts(draftsRes.data || []);
       setQueue(queueRes.data || []);
-      if (campaignId !== selected) setDiscovery(null);
+      if (campaignId !== selected) resetBatch();
       setSelected(campaignId);
+    });
+  }
+
+  function resetBatch() {
+    setDiscovery(null);
+    setSelectedListings([]);
+    setSelectedDrafts([]);
+    setBatchReview(null);
+    setBatchResults([]);
+  }
+
+  function toggleSelection(setter, key) {
+    setter((items) => items.includes(key) ? items.filter((item) => item !== key) : [...items, key].slice(0, 5));
+  }
+
+  function handlePrepareBatch() {
+    run(async () => {
+      const responses = await Promise.allSettled(selectedListings.map((url) =>
+        API.post(`/api/agent/campaigns/${selected}/discovery-drafts`, { url }, { timeout: 90000 })));
+      const prepared = responses.flatMap((result) => result.status === "fulfilled" ? [result.value.data] : []);
+      const ready = prepared.filter((draft) => ["Drafted", "Approved"].includes(draft.status));
+      setDrafts((items) => [...items.filter((item) => !prepared.some((draft) => item._id === draft._id)), ...prepared]);
+      setSelectedDrafts(ready.map((draft) => draft._id));
+      setSelectedListings([]);
+      setBatchReview(null);
+      setStatusMsg(`${ready.length} draft(s) ready to review.`);
+      const errors = responses.flatMap((result, index) => {
+        if (result.status === "fulfilled") return [];
+        const company = discovery.companies.find((item) => item.url === selectedListings[index])?.name;
+        const detail = result.reason?.response?.data?.detail;
+        return [`${company}: ${typeof detail === "string" ? detail : "could not prepare a draft"}`];
+      });
+      if (errors.length) setError(errors.join(" · "));
+    });
+  }
+
+  function handleSendBatch() {
+    if (!batchReview) return;
+    run(async () => {
+      let response;
+      try {
+        response = await API.post(`/api/agent/campaigns/${selected}/send-batch`, {
+          drafts: batchReview.drafts.map((draft) => ({ id: draft._id, revision: draft.revision })),
+          resumeVersion: batchReview.resumeVersion,
+          senderEmail: batchReview.senderEmail,
+        }, { timeout: 150000 });
+      } finally {
+        setBatchReview(null);
+        setSelectedDrafts([]);
+        const [d, q, h] = await Promise.allSettled([
+          API.get(`/api/agent/campaigns/${selected}/drafts`),
+          API.get(`/api/agent/queue?campaign=${encodeURIComponent(selected)}`),
+          API.get("/api/agent/home"),
+        ]);
+        if (d.status === "fulfilled") setDrafts(d.value.data || []);
+        if (q.status === "fulfilled") setQueue(q.value.data || []);
+        if (h.status === "fulfilled") {
+          setGmailConnected(Boolean(h.value.data.gmailConnected));
+          setGmailEmail(h.value.data.gmailEmail || "");
+          setDailyCap({ used: h.value.data.dailyUsed, limit: h.value.data.dailyLimit });
+        }
+      }
+      setBatchResults(response.data.results || []);
     });
   }
 
@@ -247,6 +326,7 @@ export default function AgentMode({ navigate, onReauth }) {
         },
       });
       setDiscovery(data);
+      setSelectedListings([]);
     });
   }
 
@@ -345,6 +425,10 @@ export default function AgentMode({ navigate, onReauth }) {
     run(async () => {
       const { data } = await API.post(`/api/agent/${kind}/connect`, undefined, { skipRetry: true });
       if (data.authUrl) window.location.assign(data.authUrl);
+      if (data.connected && kind === "gmail") {
+        setGmailConnected(true);
+        setGmailEmail(data.email || "");
+      } else if (data.connected) setCalendarConnected(true);
     });
   }
 
@@ -490,6 +574,9 @@ export default function AgentMode({ navigate, onReauth }) {
   }
 
   const activeCampaign = campaigns.find((c) => c._id === selected);
+  const sendableDrafts = drafts.filter((draft) => draft.publishedApplication &&
+    draft.resumeVersion === resumeMeta?.attachmentVersion && ["Drafted", "Approved"].includes(draft.status));
+  const reviewedDrafts = sendableDrafts.filter((draft) => selectedDrafts.includes(draft._id));
 
   return (
     <main className="flex-1 overflow-auto bg-[var(--bg)] text-[var(--text)] p-5">
@@ -710,44 +797,104 @@ export default function AgentMode({ navigate, onReauth }) {
                     </div>
 
                     <p className="text-xs text-[var(--muted)]">
-                      Search public employer job boards for this campaign’s role and cities. Coverage is not exhaustive.
+                      Search employer job boards and official careers pages for this role and cities. Coverage is not exhaustive.
                     </p>
                     {discovery?.message && (
                       <p role="status" className="text-xs text-[var(--muted)]">{discovery.message}</p>
                     )}
                     {(discovery?.companies?.length ?? 0) > 0 && (
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {discovery.companies.map((c) => (
-                          <div key={`${c.url}-${c.location}`} className="rounded-xl border border-[var(--border)] p-3 text-xs space-y-1">
-                            <p className="font-semibold">{c.name}</p>
-                            <p className="text-[var(--muted)] line-clamp-2">{c.snippet}</p>
-                            <div className="flex items-center justify-between pt-1">
+                      <fieldset className="grid gap-2 sm:grid-cols-2">
+                        <legend className="text-sm font-semibold">Choose companies to email (up to 5)</legend>
+                        {discovery.companies.map((c) => {
+                          const contact = c.contacts?.[0];
+                          const checked = selectedListings.includes(c.url);
+                          return (
+                            <article key={c.url} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
+                              <label className="flex items-center gap-2 font-semibold">
+                                <input type="checkbox" checked={checked}
+                                  disabled={busy || !contact || (!checked && selectedListings.length >= 5)}
+                                  onChange={() => toggleSelection(setSelectedListings, c.url)} />
+                                {c.name}
+                              </label>
+                              <p className="text-[var(--muted)]">{c.snippet}</p>
+                              <p className="break-words text-xs">{contact ? `Published application email: ${contact.email}` : "No published application email. Apply on the employer’s site."}</p>
                               <a href={c.provenanceUrl || c.url} target="_blank" rel="noreferrer" className="underline">
-                                Open listing ({c.source})
+                                {contact ? "See official listing" : "Apply on employer site"}
                               </a>
-                              <button
-                                type="button"
-                                className="btn-ghost !py-1 !px-2"
-                                onClick={() =>
-                                  setDraftForm((prev) => ({
-                                    ...prev,
-                                    company: c.name,
-                                    source: c.provenanceUrl || c.url,
-                                    recipient: "",
-                                    recipientName: "",
-                                    subject: "",
-                                    body: "",
-                                  }))
-                                }
-                              >
-                                Use company
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                            </article>
+                          );
+                        })}
+                      </fieldset>
+                    )}
+                    {selectedListings.length > 0 && (
+                      <div className="space-y-2">
+                        {!resumeMeta?.attachmentVersion && <p className="text-sm">Upload or replace your résumé above so Simha can attach the original file.</p>}
+                        <button type="button" className="btn-primary"
+                          disabled={busy || !resumeMeta?.attachmentVersion} onClick={handlePrepareBatch}>
+                          Prepare {selectedListings.length} tailored {selectedListings.length === 1 ? "draft" : "drafts"}
+                        </button>
                       </div>
                     )}
 
+                    {sendableDrafts.length > 0 && (
+                      <section className="space-y-2 rounded-xl border border-[var(--border)] p-4" aria-label="Résumé outreach batch">
+                        <h4 className="font-semibold">Select drafts for batch review</h4>
+                        <p className="text-xs text-[var(--muted)]">Save any edits in Draft review first. You’ll see the exact messages and attachment before sending.</p>
+                        {sendableDrafts.map((draft) => (
+                          <label key={draft._id} className="flex gap-2 items-center text-sm">
+                            <input type="checkbox" checked={selectedDrafts.includes(draft._id)}
+                              disabled={busy || !!batchReview || (!selectedDrafts.includes(draft._id) && selectedDrafts.length >= 5)}
+                              onChange={() => toggleSelection(setSelectedDrafts, draft._id)} />
+                            {draft.company} · {draft.recipient}
+                          </label>
+                        ))}
+                        <button type="button" className="btn-primary" disabled={busy || !reviewedDrafts.length || !!batchReview}
+                          onClick={() => { setBatchResults([]); setBatchReview({
+                            drafts: reviewedDrafts, senderEmail: gmailEmail, resumeVersion: resumeMeta.attachmentVersion,
+                            resumeFileName: resumeMeta.fileName,
+                          }); }}>
+                          Review batch ({reviewedDrafts.length})
+                        </button>
+                      </section>
+                    )}
+
+                    {batchReview && (
+                      <section aria-label="Review exact batch" className="rounded-xl border border-[var(--border)] p-4 space-y-3">
+                        <h4 className="font-semibold">Review exact batch</h4>
+                        <p className="text-sm">From: {batchReview.senderEmail || "No Gmail sender connected"}</p>
+                        <p className="text-sm">Attachment on every email: <strong>{batchReview.resumeFileName}</strong></p>
+                        {batchReview.drafts.map((draft) => (
+                          <article key={draft._id} className="rounded border border-[var(--border)] p-3 text-sm space-y-1">
+                            <p><strong>{draft.company}</strong> · To: {draft.recipient}</p>
+                            <a href={draft.source} target="_blank" rel="noreferrer" className="underline">Application email source</a>
+                            <p>Subject: {draft.subject}</p>
+                            <p className="whitespace-pre-wrap break-words">{draft.body}</p>
+                          </article>
+                        ))}
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" className="btn-primary"
+                            disabled={busy || !gmailUsable || !gmailEmail || gmailEmail !== batchReview.senderEmail}
+                            onClick={handleSendBatch}>
+                            Approve &amp; send {batchReview.drafts.length} with résumé
+                          </button>
+                          <button type="button" className="btn-ghost" disabled={busy} onClick={() => setBatchReview(null)}>Back to drafts</button>
+                        </div>
+                        {!gmailUsable && <p className="text-sm">Connect Gmail above to send. Opening this review does not send anything.</p>}
+                      </section>
+                    )}
+
+                    {batchResults.length > 0 && (
+                      <section role="status" className="space-y-1 text-sm" aria-label="Batch results">
+                        <h4 className="font-semibold">Batch results</h4>
+                        {batchResults.map((result) => (
+                          <p key={result.draftId}>{result.company}: {result.duplicate ? "Already in queue: " : ""}{result.status === "sent" ? "Accepted by Gmail" : result.status}
+                            {result.error ? ` · ${result.error}` : ""}{result.status === "review" ? " · Check Sent mail before retrying." : ""}</p>
+                        ))}
+                      </section>
+                    )}
+
+                    <details className="space-y-3">
+                      <summary className="cursor-pointer font-semibold">Manual draft (optional)</summary>
                     <form className="grid gap-2" onSubmit={draftSubmit}>
                       <label>
                         Company{" "}
@@ -835,6 +982,8 @@ export default function AgentMode({ navigate, onReauth }) {
                       </button>
                     </form>
 
+                    </details>
+
                     {/* Draft review list */}
                     <div className="space-y-3">
                       <h4 className="font-semibold">Draft review</h4>
@@ -879,7 +1028,7 @@ export default function AgentMode({ navigate, onReauth }) {
                               defaultValue={draft.recipient}
                               required
                               maxLength={254}
-                              readOnly={draft.status === "Sent" || draft.status === "Skipped"}
+                              readOnly={Boolean(batchReview) || draft.publishedApplication || draft.status === "Sent" || draft.status === "Skipped"}
                               className="mt-1 w-full rounded border border-[var(--border)] bg-transparent p-2 text-sm"
                             />
                           </label>
@@ -890,7 +1039,7 @@ export default function AgentMode({ navigate, onReauth }) {
                               defaultValue={draft.subject}
                               required
                               maxLength={200}
-                              readOnly={draft.status === "Sent" || draft.status === "Skipped"}
+                              readOnly={Boolean(batchReview) || draft.status === "Sent" || draft.status === "Skipped"}
                               className="mt-1 w-full rounded border border-[var(--border)] bg-transparent p-2 text-sm"
                             />
                           </label>
@@ -902,14 +1051,14 @@ export default function AgentMode({ navigate, onReauth }) {
                               defaultValue={draft.body}
                               required
                               maxLength={12000}
-                              readOnly={draft.status === "Sent" || draft.status === "Skipped"}
+                              readOnly={Boolean(batchReview) || draft.status === "Sent" || draft.status === "Skipped"}
                               className="mt-1 w-full rounded border border-[var(--border)] bg-transparent p-2 text-sm"
                             />
                           </label>
 
                           <div className="flex flex-wrap gap-2 pt-1">
                             {(draft.status === "Drafted" || draft.status === "Approved") && (
-                              <button className="btn-ghost" disabled={busy} value="edit">
+                              <button className="btn-ghost" disabled={busy || !!batchReview} value="edit">
                                 {draft.status === "Approved" ? "Save edits (requires reapproval)" : "Save edits"}
                               </button>
                             )}
@@ -917,23 +1066,23 @@ export default function AgentMode({ navigate, onReauth }) {
                               <>
                                 <button
                                   className="btn-primary"
-                                  disabled={busy || !draft.recipientVerified}
+                                  disabled={busy || !draft.recipientVerified || !!batchReview}
                                   value="approve"
                                   title={!draft.recipientVerified ? "Verify recipient first" : undefined}
                                 >
                                   Approve final message
                                 </button>
-                                <button className="btn-ghost" disabled={busy} value="skip">
+                                <button className="btn-ghost" disabled={busy || !!batchReview} value="skip">
                                   Skip
                                 </button>
                               </>
                             )}
-                            {draft.status === "Approved" && (
+                            {draft.status === "Approved" && !draft.publishedApplication && (
                               <>
                                 <button
                                   type="button"
                                   className="btn-primary"
-                                  disabled={busy || !gmailUsable || !draft.recipientVerified}
+                                  disabled={busy || !gmailUsable || !draft.recipientVerified || !!batchReview}
                                   onClick={() => handleSendDraft(draft._id)}
                                 >
                                   {!gmailReady ? "Gmail sending unavailable" : gmailConnected ? "Queue & send via Gmail" : "Connect Gmail to send"}
@@ -950,7 +1099,7 @@ export default function AgentMode({ navigate, onReauth }) {
                                     <button
                                       type="button"
                                       className="btn-ghost"
-                                      disabled={busy || !gmailUsable || !draft.recipientVerified}
+                                      disabled={busy || !gmailUsable || !draft.recipientVerified || !!batchReview}
                                       onClick={() => handleScheduleDraft(draft._id)}
                                     >
                                       Schedule send

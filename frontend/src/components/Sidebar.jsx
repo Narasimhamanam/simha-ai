@@ -1,6 +1,6 @@
 import {
   MessageSquare, History, FileText, Settings, Plus, Trash2,
-  X, Mail, Globe, CalendarDays, LogOut, ChevronRight, Zap,
+  X, LogOut, ChevronRight, Zap,
   Crown, Shield, Bot
 } from "lucide-react";
 import { useState } from "react";
@@ -11,9 +11,6 @@ const NAV_ITEMS = [
   { id: "chat", icon: MessageSquare, label: "Simha Chat" },
   { id: "agent", icon: Bot, label: "Agent Mode" },
   { id: "documents", icon: FileText, label: "Simha Docs" },
-  { id: "email", icon: Mail, label: "Email Composer" },
-  { id: "calendar", icon: CalendarDays, label: "AI Scheduler" },
-  { id: "url", icon: Globe, label: "URL Research" },
   { id: "pricing", icon: Zap, label: "Simha Pro" },
   { id: "history", icon: History, label: "Chat History" },
   { id: "settings", icon: Settings, label: "Settings" },
