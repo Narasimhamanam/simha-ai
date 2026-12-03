@@ -1,11 +1,6 @@
-/**
- * keepAlive.js
- * Pings the Railway backend every 8 minutes to prevent cold-start sleep.
- * Railway free tier sleeps after ~15 min of inactivity — this keeps it warm.
- */
+import { BACKEND_URL } from "./backendUrl.js";
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "https://simha-ai-backend.onrender.com";
-const PING_INTERVAL_MS = 4 * 60 * 1000; // 4 minutes — Railway sleeps after ~10min inactivity
+const PING_INTERVAL_MS = 4 * 60 * 1000;
 
 let intervalId = null;
 

@@ -10,6 +10,7 @@ import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import API from "../services/api";
+import { BACKEND_URL } from "../services/backendUrl.js";
 import { readEvents } from "../services/chatStream";
 import VoiceInput from "./VoiceInput";
 import SimhaCanvas3D from "./3d/SimhaCanvas3D";
@@ -214,7 +215,7 @@ export default function ChatArea({
           ...m,
           { role: "assistant", content: "", agent: selectedAgent, timestamp: new Date().toISOString() },
         ]);
-        const baseURL = import.meta.env.VITE_BACKEND_URL || "https://simha-ai-backend.onrender.com";
+        const baseURL = BACKEND_URL;
         const token = await user?.getIdToken?.().catch(() => null);
         const authHeaders = {
           "Content-Type": "application/json",
@@ -274,7 +275,7 @@ export default function ChatArea({
           { role: "assistant", content: "", agent: selectedAgent, timestamp: new Date().toISOString() },
         ]);
 
-        const baseURL = import.meta.env.VITE_BACKEND_URL || "https://simha-ai-backend.onrender.com";
+        const baseURL = BACKEND_URL;
         const token = await user?.getIdToken?.().catch(() => null);
         const authHeaders = {
           "Content-Type": "application/json",

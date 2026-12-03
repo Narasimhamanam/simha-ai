@@ -7,9 +7,9 @@
 
 Use the existing Vercel project connected to `Narasimhamanam/simha-ai`.
 Set the Vercel Root Directory to `frontend`; its `vercel.json` serves
-the SPA when visitors refresh direct links. Scope `VITE_BACKEND_URL` by
+the SPA when visitors refresh direct links. Scope `VITE_SIMHA_API_ORIGIN` by
 environment: production must reach the production API, and the staging
-branch must use the staging API. Keep the existing `VITE_FIREBASE_*`
+branch must use the staging API. The legacy `VITE_BACKEND_URL` remains a fallback. Keep the existing `VITE_FIREBASE_*`
 browser configuration. Never put backend credentials in `VITE_*` variables.
 
 For each new frontend origin:

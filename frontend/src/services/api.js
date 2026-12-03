@@ -1,9 +1,7 @@
 import axios from "axios";
 import { auth } from "../firebase";
 
-const BACKEND_URL =
-  import.meta.env.VITE_BACKEND_URL ||
-  "https://simha-ai-backend.onrender.com";
+import { BACKEND_URL } from "./backendUrl.js";
 
 const API = axios.create({
   baseURL: BACKEND_URL,
