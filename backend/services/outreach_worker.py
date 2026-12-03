@@ -11,7 +11,7 @@ from pymongo.errors import DuplicateKeyError
 
 from database import _get_db
 from services import send_queue
-from services.campaign_state import campaign_mutating, campaign_revision, get_active_campaign
+from services.campaign_state import campaign_delivery_paused, campaign_mutating, campaign_revision, get_active_campaign
 
 log = logging.getLogger(__name__)
 LEASE = timedelta(minutes=3)
@@ -50,7 +50,7 @@ async def _heartbeat(db, batch, token):
     if _utc(batch["executeBefore"]) <= now:
         return False
     campaign = await get_active_campaign(db, batch["userId"], batch["campaignId"])
-    if (not campaign or campaign_mutating(campaign, now)
+    if (not campaign or campaign_delivery_paused(campaign) or campaign_mutating(campaign, now)
             or campaign_revision(campaign) != int(batch.get("campaignRevision") or 0)):
         return False
     owner = await db.agent_outreach_locks.update_one(

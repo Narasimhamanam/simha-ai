@@ -85,6 +85,7 @@ export default function AgentMode({ navigate, onReauth }) {
   const [campaignLocationError, setCampaignLocationError] = useState("");
   const [editingCampaign, setEditingCampaign] = useState(null);
   const [deletingCampaign, setDeletingCampaign] = useState(null);
+  const [campaignDeliveryConfirm, setCampaignDeliveryConfirm] = useState(null);
   const [campaignReload, setCampaignReload] = useState(0);
   const [selected, setSelected] = useState("");
   const [drafts, setDrafts] = useState([]);
@@ -369,11 +370,39 @@ export default function AgentMode({ navigate, onReauth }) {
 
   function startEditCampaign(campaign) {
     setDeletingCampaign(null);
+    setCampaignDeliveryConfirm(null);
     setEditingCampaign(campaign);
     setCampaignCities(campaign.locations || []);
     setCampaignLocationError("");
     setError("");
     focusWorkflow(campaignModeRef);
+  }
+
+  function requestCampaignDeliveryChange(campaign) {
+    setDeletingCampaign(null);
+    setCampaignDeliveryConfirm(campaign);
+  }
+
+  function applyCampaignDeliveryChange() {
+    if (!campaignDeliveryConfirm || busy) return;
+    const item = campaignDeliveryConfirm;
+    const action = item.deliveryPaused ? "resume" : "pause";
+    run(async () => {
+      const { data } = await API.post(`/api/agent/campaigns/${item._id}/${action}`, {}, {
+        params: { revision: item.revision ?? 0 }, skipRetry: true,
+      });
+      setCampaigns((items) => items.map((campaign) => campaign._id === item._id ? data : campaign));
+      setCampaignDeliveryConfirm(null);
+      if (selected === item._id) {
+        setSelectedDrafts([]);
+        setOutreachError("");
+        if (batchReview) setInvalidPreview(true);
+        writeTabValue(campaignPreviewKey(selected), "");
+        setCampaignReload((value) => value + 1);
+        await refreshAfterBatch(selected);
+      }
+    }, action === "pause" ? "Campaign paused. No new delivery can be approved."
+      : "Campaign resumed. Nothing was sent; review and approve a new batch.", "Updating campaign delivery…");
   }
 
   async function refreshCampaignConflict(previous) {
@@ -657,7 +686,7 @@ export default function AgentMode({ navigate, onReauth }) {
   }
 
   function handleBatchPreview() {
-    if (busy || outreach.previewReasons.length) return;
+    if (busy || campaignDeliveryPaused || outreach.previewReasons.length) return;
     setOutreachError("");
     run(async () => {
       try {
@@ -748,7 +777,7 @@ export default function AgentMode({ navigate, onReauth }) {
         setLoadedBatchCampaign(selected);
         setBatchRefreshError("");
         if (batch && batch.status !== "previewed" && !isBatchInProgress(batch)) await refreshAfterBatch(selected);
-        if (home.capabilities?.outreachDelivery === true && batch?.deliveryAvailable !== false) {
+        if (!campaignDeliveryPaused && home.capabilities?.outreachDelivery === true && batch?.deliveryAvailable !== false) {
           setOutreachError("");
           setStatusMsg("Email delivery is available. Nothing was sent.");
         }
@@ -1086,13 +1115,15 @@ export default function AgentMode({ navigate, onReauth }) {
     && !noLongerEligible(openingChecks[openingCheckKey(selected, draft.listingUrl, draft.listingTitle)]);
   const reviewedDrafts = sendableDrafts.filter((draft) => selectedDrafts.includes(draft._id) && isCurrentlyEligible(draft));
   const selectedRecipients = new Set(reviewedDrafts.map((draft) => draft.recipient?.toLowerCase()));
-  const deliveryAvailable = persistedBatch?.deliveryAvailable === false || capabilities.outreachDelivery === false
+  const campaignDeliveryPaused = activeCampaign?.deliveryPaused === true;
+  const deliveryAvailable = campaignDeliveryPaused || persistedBatch?.deliveryAvailable === false || capabilities.outreachDelivery === false
     ? false : persistedBatch?.deliveryAvailable ?? capabilities.outreachDelivery;
   const outreach = outreachReadiness({
     selectionCount: selectedListings.length, readyCount: reviewedDrafts.length, preparedCount: sendableDrafts.length,
     hasResumeVersion: Boolean(resumeMeta?.attachmentVersion), gmailUsable, senderEmail: gmailEmail, needsPacedPdf,
     batchReview, batchInProgress, loadingBatchStatus: loadedBatchCampaign !== selected, batchRefreshError,
-    deliveryAvailable, deliveryReason: persistedBatch?.deliveryReason || batchDeliveryReason,
+    deliveryAvailable, deliveryReason: campaignDeliveryPaused
+      ? "This campaign is paused. Resume it before reviewing a new batch." : persistedBatch?.deliveryReason || batchDeliveryReason,
     capacity: persistedBatch?.capacity || batchCapacity,
   });
   const renderOutreachActions = () => (
@@ -1103,6 +1134,7 @@ export default function AgentMode({ navigate, onReauth }) {
       readyCount={reviewedDrafts.length}
       prepareProgress={prepareProgress}
       previewPending={pendingAction === "Preparing exact preview…"}
+      campaignPaused={campaignDeliveryPaused}
       readiness={outreach}
       error={outreachError}
       batchReview={batchReview}
@@ -1112,7 +1144,7 @@ export default function AgentMode({ navigate, onReauth }) {
       onPrepare={handlePrepareBatch}
       onReview={handleBatchPreview}
       onOpenReview={() => focusWorkflow(exactReviewRef)}
-      onCheckDelivery={deliveryAvailable === false ? handleCheckBatchStatus : undefined}
+      onCheckDelivery={deliveryAvailable === false && !campaignDeliveryPaused ? handleCheckBatchStatus : undefined}
       deliveryChecking={pendingAction === "Checking email delivery…"}
       readyChecks={[
         ["Gmail", gmailUsable && gmailEmail ? "Ready" : "Connect Google with Gmail permission"],
@@ -1353,10 +1385,48 @@ export default function AgentMode({ navigate, onReauth }) {
                         <button type="button" className="btn-ghost" disabled={busy}
                           aria-label={`Edit campaign: ${item.role}`} onClick={() => startEditCampaign(item)}>Edit</button>
                         <button type="button" className="btn-ghost text-red-400" disabled={busy}
-                          aria-label={`Delete campaign: ${item.role}`} onClick={() => setDeletingCampaign(item)}>Delete</button>
+                          aria-label={`Delete campaign: ${item.role}`} onClick={() => {
+                            setCampaignDeliveryConfirm(null);
+                            setDeletingCampaign(item);
+                          }}>Delete</button>
+                        {item.deliveryPaused && <span className="text-xs text-amber-300 px-1">Delivery paused</span>}
+                        <button type="button" className="btn-ghost" disabled={busy}
+                          aria-label={`${item.deliveryPaused ? "Resume" : "Pause"} email delivery for ${item.role}`}
+                          onClick={() => requestCampaignDeliveryChange(item)}>
+                          {item.deliveryPaused ? "Resume delivery" : "Pause delivery"}
+                        </button>
                       </div>
                     ))}
                   </div>
+                  {campaignDeliveryConfirm && (
+                    <section aria-labelledby="confirm-campaign-delivery" className="rounded-xl border border-[var(--border)] p-3 space-y-2">
+                      <h3 id="confirm-campaign-delivery" className="font-semibold">
+                        {campaignDeliveryConfirm.deliveryPaused ? "Resume" : "Pause"} email delivery for {campaignDeliveryConfirm.role}?
+                      </h3>
+                      <p className="text-sm">{campaignDeliveryConfirm.deliveryPaused
+                        ? "Resuming allows a fresh review and approval. It does not restart old approvals or send anything."
+                        : "Pause stops unsent work and blocks new approvals. Email already sent or being handed to Gmail cannot be recalled. Prepare and review drafts again when you resume."}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" className="btn-ghost" disabled={busy} onClick={() => setCampaignDeliveryConfirm(null)}>Keep current setting</button>
+                        <button type="button" className="btn-primary" disabled={busy} onClick={applyCampaignDeliveryChange}>
+                          {campaignDeliveryConfirm.deliveryPaused ? "Resume, without sending" : "Pause and stop unsent emails"}
+                        </button>
+                      </div>
+                    </section>
+                  )}
+                  {Array.isArray(activeCampaign?.deliveryAudit) && activeCampaign.deliveryAudit.length > 0 && (
+                    <details className="text-xs">
+                      <summary className="cursor-pointer font-semibold">Campaign delivery history</summary>
+                      <ol className="mt-2 space-y-1">
+                        {activeCampaign.deliveryAudit.slice(-12).map((event, index) => (
+                          <li key={index}>
+                            {event.event === "paused" ? "Delivery paused" : event.event === "resumed" ? "Delivery resumed" : "Delivery updated"}
+                            {event.at && ` · ${new Date(parseAgentTimestamp(event.at)).toLocaleString()}`}
+                          </li>
+                        ))}
+                      </ol>
+                    </details>
+                  )}
                   {deletingCampaign && (
                     <section aria-labelledby="confirm-delete-campaign" className="rounded-xl border border-[var(--border)] p-3 space-y-2">
                       <h3 id="confirm-delete-campaign" className="font-semibold">Delete {deletingCampaign.role} campaign?</h3>

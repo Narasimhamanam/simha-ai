@@ -32,6 +32,15 @@ async def require_current_draft_campaign(db, draft):
     )
 
 
+def campaign_delivery_paused(campaign: dict) -> bool:
+    return campaign.get("deliveryPaused") is True
+
+
+def require_campaign_delivery(campaign: dict) -> None:
+    if campaign_delivery_paused(campaign):
+        raise HTTPException(409, "This campaign’s delivery is paused. Resume it before a fresh review.")
+
+
 def _utc(value):
     return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
 
@@ -45,6 +54,8 @@ async def campaign_write_guard(db, uid: str, campaign_id: str, revision: int | N
     a revision mismatch even if a stale approved record was persisted.
     """
     row = await require_active_campaign(db, uid, campaign_id, revision)
+    if purpose in {"approval", "manual_send", "batch_send"}:
+        require_campaign_delivery(row)
     now = datetime.now(timezone.utc)
     lease_until = _utc(row.get("writeLeaseUntil"))
     if row.get("writeLease") and lease_until and lease_until > now:
@@ -79,8 +90,14 @@ async def confirm_campaign_write_guard(db, row: dict):
 
 
 def campaign_response(row: dict):
-    return {**{k: v for k, v in row.items() if not k.startswith("writeLease")},
-            "revision": campaign_revision(row)}
+    audit = [{"event": d["event"], "at": _utc(d["at"])} for d in row.get("deliveryAudit", [])[-20:]
+             if d.get("event") in {"paused", "resumed"} and isinstance(d.get("at"), datetime)]
+    response = {**{k: v for k, v in row.items() if not k.startswith("writeLease")},
+                "revision": campaign_revision(row)}
+    if "deliveryPaused" in row:
+        response.update(deliveryPaused=campaign_delivery_paused(row),
+                        deliveryPausedAt=_utc(row.get("deliveryPausedAt")), deliveryAudit=audit)
+    return response
 
 
 def campaign_mutating(row: dict, now: datetime | None = None) -> bool:
