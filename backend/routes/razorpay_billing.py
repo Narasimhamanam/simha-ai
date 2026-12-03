@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +15,7 @@ from security.auth import get_current_user
 from services.payment.razorpay import matches_capture, valid_signature
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn.error")
 plans = json.loads((Path(__file__).resolve().parents[1] / "services/payment/plans.config.json").read_text())
 
 
@@ -28,8 +30,8 @@ def credentials():
     """Select provider credentials using the explicit deployment mode."""
     if razorpay_is_live():
         return live_credentials()
-    key = os.getenv("RAZORPAY_KEY_ID", "")
-    secret = os.getenv("RAZORPAY_KEY_SECRET")
+    key = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
     if not key.startswith("rzp_test_") or not secret:
         raise HTTPException(503, "Razorpay Test Mode is not configured.")
     return key, secret
@@ -39,8 +41,8 @@ def live_credentials():
     """Require a matching live key pair and a configured webhook secret."""
     if not razorpay_is_live():
         raise HTTPException(503, "Live billing is not enabled.")
-    key = os.getenv("RAZORPAY_KEY_ID", "")
-    secret = os.getenv("RAZORPAY_KEY_SECRET")
+    key = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
     if not key.startswith("rzp_live_") or not secret:
         raise HTTPException(503, "Live Razorpay credentials are not configured.")
     webhook_secret = os.getenv("RAZORPAY_WEBHOOK_SECRET")
@@ -73,14 +75,48 @@ class Verification(BaseModel):
     razorpay_signature: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+def provider_failure(response):
+    """Classify a rejection without returning or logging Razorpay's raw content."""
+    note = ""
+    try:
+        error = response.json().get("error") or {}
+        note = str(error.get("description", "")).casefold()
+    except (ValueError, AttributeError, TypeError):
+        pass
+    status = response.status_code
+    if status == 401 or any(phrase in note for phrase in (
+        "authentication failed", "invalid api key", "invalid api credentials",
+    )):
+        return "credentials_rejected", "Razorpay rejected the configured checkout credentials."
+    if status == 429:
+        return "rate_limited", "Razorpay is busy. Try checkout again in a minute."
+    if status == 403:
+        return "permission_denied", "Razorpay did not allow this checkout request."
+    if 400 <= status < 500:
+        return "request_rejected", "Razorpay rejected this checkout request."
+    return "provider_unavailable", "Razorpay is temporarily unavailable."
+
+
 async def provider(method, path, **kwargs):
+    operation = "create_order" if method == "POST" else "verify_payment"
+    mode = "live" if razorpay_is_live() else "test"
     async with httpx.AsyncClient(auth=credentials(), timeout=10) as client:
         try:
             response = await client.request(method, "https://api.razorpay.com/v1/" + path, **kwargs)
             response.raise_for_status()
             return response.json()
-        except (httpx.HTTPError, ValueError):
-            raise HTTPException(502, "Razorpay could not confirm this request.")
+        except httpx.HTTPStatusError as exc:
+            reason, detail = provider_failure(exc.response)
+            logger.warning("Razorpay checkout failed operation=%s mode=%s status=%s reason=%s",
+                           operation, mode, exc.response.status_code, reason)
+            raise HTTPException(502, detail) from None
+        except httpx.RequestError as exc:
+            logger.warning("Razorpay checkout transport failed operation=%s mode=%s reason=%s",
+                           operation, mode, type(exc).__name__)
+            raise HTTPException(502, "Simha could not reach Razorpay. Try again shortly.") from None
+        except ValueError:
+            logger.warning("Razorpay checkout response invalid operation=%s mode=%s", operation, mode)
+            raise HTTPException(502, "Razorpay returned an unreadable response.") from None
 
 
 @router.get("/api/payments/plans")
