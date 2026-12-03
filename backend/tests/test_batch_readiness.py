@@ -57,10 +57,20 @@ def test_legacy_resume_replacement_unblocks_two_draft_preview_but_not_paused_del
     assert attempted.status_code == 503 and "paused" in attempted.json()["detail"]
     sender.assert_not_called()
     assert db.agent_send_queue.docs == []
-    # The explicit approval path accepts both unchanged drafts when the
-    # in-process worker is configured. The test never starts the worker.
+    # Configuration alone does not allow approvals, including a cold start.
     monkeypatch.setenv("AGENT_OUTREACH_WORKER_ENABLED", "true")
     monkeypatch.setenv("AGENT_OUTREACH_WORKER_MODE", "inprocess")
+    monkeypatch.setattr("routes.agent_batches.inprocess_worker_ready", lambda: False)
+    worker_not_ready = client.get(f"/api/agent/batches/{preview['id']}")
+    assert worker_not_ready.headers["Cache-Control"] == "private, no-store"
+    assert worker_not_ready.json()["deliveryAvailable"] is False
+    assert client.get("/api/agent/home").json()["capabilities"]["outreachDelivery"] is False
+    attempted = client.post(f"/api/agent/batches/{preview['id']}/approve",
+                            json={"previewHash": preview["previewHash"]})
+    assert attempted.status_code == 503 and "recent check" in attempted.json()["detail"]
+    sender.assert_not_called()
+    # Simulate a successful worker check without sending.
+    monkeypatch.setattr("routes.agent_batches.inprocess_worker_ready", lambda: True)
     approved = client.post(f"/api/agent/batches/{preview['id']}/approve",
                            json={"previewHash": preview["previewHash"]})
     assert approved.status_code == 202 and approved.json()["status"] == "approved"

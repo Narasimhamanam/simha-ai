@@ -11,8 +11,10 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo import ReturnDocument
+from pymongo.errors import PyMongoError
 
 from database import _get_db
+from outreach_worker_main import inprocess_worker_ready
 from routes.agent_mode import BatchSendInput, agent_user
 from services.campaign_state import (
     campaign_revision, campaign_write_guard, confirm_campaign_write_guard, require_active_campaign,
@@ -46,9 +48,16 @@ async def delivery_readiness(db) -> dict:
         return {**unavailable, "deliveryReason": "Email delivery is paused on the server. Drafts can be reviewed but cannot be queued."}
     mode = worker_mode()
     if mode == "inprocess":
-        return {"deliveryAvailable": True, "deliveryReason": ""}
+        if db is not None and inprocess_worker_ready():
+            return {"deliveryAvailable": True, "deliveryReason": ""}
+        return {**unavailable, "deliveryReason": "Email delivery is not ready. Its worker has not completed a recent check. Your drafts are saved; check delivery again shortly."}
     if mode == "standalone":
-        heartbeat = await db.agent_outreach_runtime.find_one({"_id": "standalone"}, {"seenAt": 1})
+        heartbeat = None
+        if db is not None:
+            try:
+                heartbeat = await db.agent_outreach_runtime.find_one({"_id": "standalone"}, {"seenAt": 1})
+            except PyMongoError:
+                pass
         seen_at = (heartbeat or {}).get("seenAt")
         if isinstance(seen_at, datetime) and _aware(seen_at) > datetime.now(timezone.utc) - timedelta(minutes=6):
             return {"deliveryAvailable": True, "deliveryReason": ""}
@@ -263,7 +272,8 @@ async def batch_history(campaign: str, user=Depends(agent_user)):
 
 
 @router.get("/batches/{batch_id}")
-async def batch_status(batch_id: str, user=Depends(agent_user)):
+async def batch_status(batch_id: str, response: Response, user=Depends(agent_user)):
+    response.headers["Cache-Control"] = "private, no-store"
     db = _get_db()
     row = await db.agent_outreach_batches.find_one({"_id": batch_id, "userId": user["uid"]})
     if not row:
