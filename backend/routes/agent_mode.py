@@ -10,12 +10,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pymongo import ReturnDocument
 
 from database import _get_db
 from routes.razorpay_billing import require_paid_plan
+from services.city_catalog import MAX_CITIES, normalize_locations
 
 
 # ── Shared Pro + rate-limit dependency ──────────────────────────────
@@ -39,9 +40,14 @@ class Campaign(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal: Literal["Internship", "Job"]
     role: str = Field(min_length=2, max_length=120)
-    locations: list[Literal["Guntur", "Vijayawada", "Amaravati"]] = Field(min_length=1, max_length=3)
+    locations: list[str] = Field(min_length=1, max_length=MAX_CITIES)
     stipend: Literal["Paid only", "Unpaid OK", "Any"]
     instructions: str = Field(default="", max_length=1000)
+
+    @field_validator("locations")
+    @classmethod
+    def validate_locations(cls, locations):
+        return normalize_locations(locations)
 
 
 class Review(BaseModel):
@@ -194,13 +200,16 @@ async def delete_resume(user=Depends(agent_user)):
 # ── Company Discovery ──────────────────────────────────────────────
 @router.get("/companies")
 async def discover_companies(
-    role: str,
-    goal: str = "Internship",
-    locations: str = "Guntur",
+    role: str = Query(min_length=2, max_length=120),
+    goal: Literal["Internship", "Job"] = "Internship",
+    locations: str = Query(default="Guntur", min_length=1, max_length=300),
     user=Depends(agent_user),
 ):
     from services.company_discovery import search_companies
-    locs = [loc.strip() for loc in locations.split(",") if loc.strip()]
+    try:
+        locs = normalize_locations(locations.split(","))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     return await search_companies(role=role, locations=locs, goal=goal)
 
 

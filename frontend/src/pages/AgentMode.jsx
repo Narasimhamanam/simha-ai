@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import API from "../services/api";
+import CityMultiSelect from "../components/CityMultiSelect";
 
-const locations = ["Guntur", "Vijayawada", "Amaravati"];
 const OAUTH_QUERY_KEYS = [
   "oauth", "code", "state", "scope", "authuser",
   "prompt", "error", "error_description", "hd", "iss", "session_state",
@@ -32,6 +32,8 @@ export default function AgentMode({ navigate, onReauth }) {
   const [dailyCap, setDailyCap] = useState({ used: 0, limit: 25 });
 
   const [campaigns, setCampaigns] = useState([]);
+  const [campaignCities, setCampaignCities] = useState([]);
+  const [campaignLocationError, setCampaignLocationError] = useState("");
   const [selected, setSelected] = useState("");
   const [drafts, setDrafts] = useState([]);
   const [queue, setQueue] = useState([]);
@@ -41,7 +43,7 @@ export default function AgentMode({ navigate, onReauth }) {
   const [templateForm, setTemplateForm] = useState({ name: "", subject: "", body: "" });
   const [scheduleInputs, setScheduleInputs] = useState({});
 
-  const [discovery, setDiscovery] = useState({ configured: true, companies: [], message: "" });
+  const [discovery, setDiscovery] = useState(null);
   const [draftForm, setDraftForm] = useState({
     company: "",
     recipient: "",
@@ -200,15 +202,23 @@ export default function AgentMode({ navigate, onReauth }) {
     event.preventDefault();
     const formEl = event.currentTarget;
     const form = new FormData(formEl);
+    if (!form.getAll("locations").length) {
+      setCampaignLocationError("Pick at least one city for this campaign.");
+      return;
+    }
     run(async () => {
       const { data } = await API.post("/api/agent/campaigns", {
         ...Object.fromEntries(form),
         locations: form.getAll("locations"),
       });
       setCampaigns((items) => [data, ...items]);
+      setDiscovery(null);
       setDrafts([]);
+      setQueue([]);
       setSelected(data._id);
       formEl.reset();
+      setCampaignCities([]);
+      setCampaignLocationError("");
     }, "Campaign created.");
   }
 
@@ -220,6 +230,7 @@ export default function AgentMode({ navigate, onReauth }) {
       ]);
       setDrafts(draftsRes.data || []);
       setQueue(queueRes.data || []);
+      if (campaignId !== selected) setDiscovery(null);
       setSelected(campaignId);
     });
   }
@@ -645,14 +656,14 @@ export default function AgentMode({ navigate, onReauth }) {
                       Role{" "}
                       <input name="role" required minLength={2} maxLength={120} className="w-full rounded border border-[var(--border)] bg-transparent p-2" />
                     </label>
-                    <fieldset>
-                      <legend className="text-sm font-medium">Locations</legend>
-                      {locations.map((city) => (
-                        <label className="mr-4 text-sm" key={city}>
-                          <input name="locations" type="checkbox" value={city} /> {city}
-                        </label>
-                      ))}
-                    </fieldset>
+                    <CityMultiSelect
+                      value={campaignCities}
+                      error={campaignLocationError}
+                      onChange={(cities) => {
+                        setCampaignCities(cities);
+                        setCampaignLocationError("");
+                      }}
+                    />
                     <label>
                       Stipend{" "}
                       <select name="stipend" className="ml-2 rounded border border-[var(--border)] bg-transparent p-1">
@@ -698,18 +709,21 @@ export default function AgentMode({ navigate, onReauth }) {
                       </button>
                     </div>
 
-                    {discovery.message && (
-                      <p className="text-xs text-[var(--muted)]">{discovery.message}</p>
+                    <p className="text-xs text-[var(--muted)]">
+                      Search public employer job boards for this campaign’s role and cities. Coverage is not exhaustive.
+                    </p>
+                    {discovery?.message && (
+                      <p role="status" className="text-xs text-[var(--muted)]">{discovery.message}</p>
                     )}
-                    {discovery.companies?.length > 0 && (
+                    {(discovery?.companies?.length ?? 0) > 0 && (
                       <div className="grid gap-2 sm:grid-cols-2">
-                        {discovery.companies.map((c, idx) => (
-                          <div key={idx} className="rounded-xl border border-[var(--border)] p-3 text-xs space-y-1">
+                        {discovery.companies.map((c) => (
+                          <div key={`${c.url}-${c.location}`} className="rounded-xl border border-[var(--border)] p-3 text-xs space-y-1">
                             <p className="font-semibold">{c.name}</p>
                             <p className="text-[var(--muted)] line-clamp-2">{c.snippet}</p>
                             <div className="flex items-center justify-between pt-1">
                               <a href={c.provenanceUrl || c.url} target="_blank" rel="noreferrer" className="underline">
-                                Source ({c.source})
+                                Open listing ({c.source})
                               </a>
                               <button
                                 type="button"
@@ -719,6 +733,10 @@ export default function AgentMode({ navigate, onReauth }) {
                                     ...prev,
                                     company: c.name,
                                     source: c.provenanceUrl || c.url,
+                                    recipient: "",
+                                    recipientName: "",
+                                    subject: "",
+                                    body: "",
                                   }))
                                 }
                               >
