@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import API from "../services/api";
 import CityMultiSelect from "../components/CityMultiSelect";
+import { MAX_EMAIL_BATCH, prepareBatch, splitDiscoveryResults, toggleBatchSelection } from "../services/agentBatch";
 
 const OAUTH_QUERY_KEYS = [
   "oauth", "code", "state", "scope", "authuser",
@@ -48,6 +49,7 @@ export default function AgentMode({ navigate, onReauth }) {
   const [selectedDrafts, setSelectedDrafts] = useState([]);
   const [batchReview, setBatchReview] = useState(null);
   const [batchResults, setBatchResults] = useState([]);
+  const [prepareProgress, setPrepareProgress] = useState(null);
   const [draftForm, setDraftForm] = useState({
     company: "",
     recipient: "",
@@ -260,32 +262,45 @@ export default function AgentMode({ navigate, onReauth }) {
   }
 
   function toggleSelection(setter, key) {
-    setter((items) => items.includes(key) ? items.filter((item) => item !== key) : [...items, key].slice(0, 5));
+    setter((items) => toggleBatchSelection(items, key));
   }
 
   function handlePrepareBatch() {
+    const listings = emailListings.filter((item) => selectedListings.includes(item.url)).slice(0, MAX_EMAIL_BATCH);
+    if (!listings.length || busy || batchReview || !resumeMeta?.attachmentVersion) return;
     run(async () => {
-      const responses = await Promise.allSettled(selectedListings.map((url) =>
-        API.post(`/api/agent/campaigns/${selected}/discovery-drafts`, { url }, { timeout: 90000 })));
-      const prepared = responses.flatMap((result) => result.status === "fulfilled" ? [result.value.data] : []);
+      setPrepareProgress({ finished: 0, total: listings.length });
+      let responses;
+      try {
+        responses = await prepareBatch(listings,
+          ({ url }) => API.post(`/api/agent/campaigns/${selected}/discovery-drafts`, { url }, { timeout: 90000 }),
+          (finished, total) => setPrepareProgress({ finished, total }),
+        );
+      } finally {
+        setPrepareProgress(null);
+      }
+      const prepared = [...new Map(responses.flatMap((result) => (
+        result.status === "fulfilled" ? [[result.value.data._id, result.value.data]] : []
+      ))).values()];
       const ready = prepared.filter((draft) => ["Drafted", "Approved"].includes(draft.status));
       setDrafts((items) => [...items.filter((item) => !prepared.some((draft) => item._id === draft._id)), ...prepared]);
       setSelectedDrafts(ready.map((draft) => draft._id));
-      setSelectedListings([]);
+      setSelectedListings(listings.filter((_, index) => responses[index].status === "rejected").map(({ url }) => url));
       setBatchReview(null);
-      setStatusMsg(`${ready.length} draft(s) ready to review.`);
+      setStatusMsg(`${ready.length} draft(s) ready to review. No email sent.`);
       const errors = responses.flatMap((result, index) => {
         if (result.status === "fulfilled") return [];
-        const company = discovery.companies.find((item) => item.url === selectedListings[index])?.name;
         const detail = result.reason?.response?.data?.detail;
-        return [`${company}: ${typeof detail === "string" ? detail : "could not prepare a draft"}`];
+        return [`${listings[index].name}: ${typeof detail === "string" ? detail : "could not prepare a draft"}`];
       });
       if (errors.length) setError(errors.join(" · "));
     });
   }
 
   function handleSendBatch() {
-    if (!batchReview) return;
+    if (!batchReview || busy || !gmailUsable || !gmailEmail || gmailEmail !== batchReview.senderEmail
+      || resumeMeta?.attachmentVersion !== batchReview.resumeVersion
+      || !batchReview.drafts.length || batchReview.drafts.length > MAX_EMAIL_BATCH) return;
     run(async () => {
       let response;
       try {
@@ -574,6 +589,7 @@ export default function AgentMode({ navigate, onReauth }) {
   }
 
   const activeCampaign = campaigns.find((c) => c._id === selected);
+  const { email: emailListings, website: websiteListings } = splitDiscoveryResults(discovery?.companies);
   const sendableDrafts = drafts.filter((draft) => draft.publishedApplication &&
     draft.resumeVersion === resumeMeta?.attachmentVersion && ["Drafted", "Approved"].includes(draft.status));
   const reviewedDrafts = sendableDrafts.filter((draft) => selectedDrafts.includes(draft._id));
@@ -802,38 +818,50 @@ export default function AgentMode({ navigate, onReauth }) {
                     {discovery?.message && (
                       <p role="status" className="text-xs text-[var(--muted)]">{discovery.message}</p>
                     )}
-                    {(discovery?.companies?.length ?? 0) > 0 && (
-                      <fieldset className="grid gap-2 sm:grid-cols-2">
-                        <legend className="text-sm font-semibold">Choose companies to email (up to 5)</legend>
-                        {discovery.companies.map((c) => {
-                          const contact = c.contacts?.[0];
-                          const checked = selectedListings.includes(c.url);
-                          return (
-                            <article key={c.url} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
-                              <label className="flex items-center gap-2 font-semibold">
-                                <input type="checkbox" checked={checked}
-                                  disabled={busy || !contact || (!checked && selectedListings.length >= 5)}
-                                  onChange={() => toggleSelection(setSelectedListings, c.url)} />
-                                {c.name}
-                              </label>
-                              <p className="text-[var(--muted)]">{c.snippet}</p>
-                              <p className="break-words text-xs">{contact ? `Published application email: ${contact.email}` : "No published application email. Apply on the employer’s site."}</p>
-                              <a href={c.provenanceUrl || c.url} target="_blank" rel="noreferrer" className="underline">
-                                {contact ? "See official listing" : "Apply on employer site"}
-                              </a>
-                            </article>
-                          );
-                        })}
-                      </fieldset>
-                    )}
+                    <section aria-label="Email applications" className="space-y-2">
+                      <h4 className="font-semibold">Email applications</h4>
+                      <p className="text-xs text-[var(--muted)]">
+                        Only listings with a published application email appear here. Preparing drafts does not send anything.
+                      </p>
+                      {discovery && emailListings.length === 0 && (
+                        <p className="text-sm">No published application emails found for this search.</p>
+                      )}
+                      {emailListings.length > 0 && (
+                        <fieldset className="grid gap-2 sm:grid-cols-2">
+                          <legend className="text-sm font-semibold">Choose listings to email ({selectedListings.length}/{MAX_EMAIL_BATCH})</legend>
+                          {emailListings.map((c) => {
+                            const checked = selectedListings.includes(c.url);
+                            return (
+                              <article key={c.url} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
+                                <label className="flex items-center gap-2 font-semibold">
+                                  <input type="checkbox" checked={checked}
+                                    disabled={busy || !!batchReview || (!checked && selectedListings.length >= MAX_EMAIL_BATCH)}
+                                    onChange={() => toggleSelection(setSelectedListings, c.url)} />
+                                  {c.name}
+                                </label>
+                                <p className="text-[var(--muted)]">{c.snippet}</p>
+                                <p className="break-words text-xs">Published application email: {c.contacts[0].email}</p>
+                                <a href={c.provenanceUrl || c.url} target="_blank" rel="noreferrer" className="underline">
+                                  See official listing
+                                </a>
+                              </article>
+                            );
+                          })}
+                        </fieldset>
+                      )}
+                    </section>
                     {selectedListings.length > 0 && (
                       <div className="space-y-2">
                         {!resumeMeta?.attachmentVersion && <p className="text-sm">Upload or replace your résumé above so Simha can attach the original file.</p>}
                         <button type="button" className="btn-primary"
-                          disabled={busy || !resumeMeta?.attachmentVersion} onClick={handlePrepareBatch}>
+                          disabled={busy || !!batchReview || !resumeMeta?.attachmentVersion} onClick={handlePrepareBatch}>
                           Prepare {selectedListings.length} tailored {selectedListings.length === 1 ? "draft" : "drafts"}
                         </button>
                       </div>
+                    )}
+
+                    {prepareProgress && (
+                      <p role="status" className="text-sm">Preparing drafts: {prepareProgress.finished}/{prepareProgress.total}. No email sent.</p>
                     )}
 
                     {sendableDrafts.length > 0 && (
@@ -843,7 +871,7 @@ export default function AgentMode({ navigate, onReauth }) {
                         {sendableDrafts.map((draft) => (
                           <label key={draft._id} className="flex gap-2 items-center text-sm">
                             <input type="checkbox" checked={selectedDrafts.includes(draft._id)}
-                              disabled={busy || !!batchReview || (!selectedDrafts.includes(draft._id) && selectedDrafts.length >= 5)}
+                              disabled={busy || !!batchReview || (!selectedDrafts.includes(draft._id) && selectedDrafts.length >= MAX_EMAIL_BATCH)}
                               onChange={() => toggleSelection(setSelectedDrafts, draft._id)} />
                             {draft.company} · {draft.recipient}
                           </label>
@@ -863,6 +891,7 @@ export default function AgentMode({ navigate, onReauth }) {
                         <h4 className="font-semibold">Review exact batch</h4>
                         <p className="text-sm">From: {batchReview.senderEmail || "No Gmail sender connected"}</p>
                         <p className="text-sm">Attachment on every email: <strong>{batchReview.resumeFileName}</strong></p>
+                        <p className="text-xs text-[var(--muted)]">Up to {MAX_EMAIL_BATCH} per batch. Hourly and daily sending limits still apply; blocked emails won’t be sent later automatically.</p>
                         {batchReview.drafts.map((draft) => (
                           <article key={draft._id} className="rounded border border-[var(--border)] p-3 text-sm space-y-1">
                             <p><strong>{draft.company}</strong> · To: {draft.recipient}</p>
@@ -873,7 +902,8 @@ export default function AgentMode({ navigate, onReauth }) {
                         ))}
                         <div className="flex flex-wrap gap-2">
                           <button type="button" className="btn-primary"
-                            disabled={busy || !gmailUsable || !gmailEmail || gmailEmail !== batchReview.senderEmail}
+                            disabled={busy || !gmailUsable || !gmailEmail || gmailEmail !== batchReview.senderEmail
+                              || resumeMeta?.attachmentVersion !== batchReview.resumeVersion}
                             onClick={handleSendBatch}>
                             Approve &amp; send {batchReview.drafts.length} with résumé
                           </button>
@@ -890,6 +920,33 @@ export default function AgentMode({ navigate, onReauth }) {
                           <p key={result.draftId}>{result.company}: {result.duplicate ? "Already in queue: " : ""}{result.status === "sent" ? "Accepted by Gmail" : result.status}
                             {result.error ? ` · ${result.error}` : ""}{result.status === "review" ? " · Check Sent mail before retrying." : ""}</p>
                         ))}
+                      </section>
+                    )}
+
+                    {discovery && (
+                      <section aria-label="Apply on company site" className="space-y-3">
+                        <h4 className="font-semibold">Apply on company site</h4>
+                        <p className="text-xs text-[var(--muted)]">These listings cannot be selected for email. Check the employer’s page before applying.</p>
+                        {websiteListings.length === 0 && <p className="text-sm">No website-only listings found for this search.</p>}
+                        {websiteListings.length > 0 && (
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            {websiteListings.map((c) => (
+                              <article key={c.url} className="rounded-xl border border-[var(--border)] p-3 text-sm space-y-2">
+                                <h5 className="font-semibold">{c.name}</h5>
+                                <p className="text-[var(--muted)]">{c.snippet}</p>
+                                {c.trackerUrl && (
+                                  <p className="text-xs">Tracker lead. Availability is not verified; check the employer’s page to see if it’s still open.</p>
+                                )}
+                                <div className="flex flex-wrap gap-3">
+                                  <a href={c.url || c.provenanceUrl} target="_blank" rel="noreferrer" className="underline">
+                                    {c.trackerUrl ? "Check employer page" : "Apply on employer site"}
+                                  </a>
+                                  {c.trackerUrl && <a href={c.trackerUrl} target="_blank" rel="noreferrer" className="underline">Tracker source</a>}
+                                </div>
+                              </article>
+                            ))}
+                          </div>
+                        )}
                       </section>
                     )}
 

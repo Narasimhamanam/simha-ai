@@ -32,6 +32,8 @@ BOARDS = (
     Board("Endpoint Clinical", "Lever", "endpointclinical"),
     Board("Invoay", "Official careers", "https://invoay.com/career/"),
     Board("Gagan APPS", "Official careers", "https://gaganapps.in/career"),
+    Board("Breeur Solutions", "Official careers", "https://www.breeur.com/careers/"),
+    Board("GIRI Tech Services", "Official careers", "https://www.giritechservices.in/hiring.html"),
 )
 # Only employer-controlled domains. Do not use ATS privacy/support contacts or guess addresses.
 _COMPANY_DOMAINS = {
@@ -39,6 +41,7 @@ _COMPANY_DOMAINS = {
     "Datadog": "datadoghq.com", "GitLab": "gitlab.com", "Twilio": "twilio.com",
     "SAFE Security": "safe.security", "Endpoint Clinical": "endpointclinical.com",
     "Invoay": "invoay.com", "Gagan APPS": "gaganapps.in",
+    "Breeur Solutions": "breeur.com", "GIRI Tech Services": "giritechservices.in",
 }
 _EMAIL = re.compile(r"(?<![\w.+-])[A-Z0-9][A-Z0-9._%+-]{0,63}@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
 _RECRUITMENT = re.compile(r"\b(?:apply by email|apply (?:via|by sending)|(?:send|email|submit|forward|share) (?:us )?(?:(?:a copy of|your|a|the) )?(?:(?:updated|current) )?(?:résumé|resume|cv|application)|to apply[,:]?)\b", re.I)
@@ -125,6 +128,8 @@ _CITY_ALIASES = {
 _CACHE_TTL = 480
 _cache: tuple[float, list[dict], int] | None = None
 _refresh_lock = asyncio.Lock()
+_tracker_cache: tuple[float, list[dict], int] | None = None
+_tracker_lock = asyncio.Lock()
 _INTERNSHIP = re.compile(r"\b(intern|internship|co-op|apprentice|apprenticeship)s?\b", re.I)
 _SOFTWARE = re.compile(r"\b(software|sde|backend|frontend|full stack|full-stack)\b", re.I)
 _GENERIC = {"engineer", "engineering", "developer", "development", "intern", "internship", "job", "role", "senior", "junior"}
@@ -186,6 +191,41 @@ async def _official_postings(client: httpx.AsyncClient, board: Board) -> list[di
         return [dict(name=board.company, title=html.unescape(title).strip()[:240],
                      location=html.unescape(location).strip()[:240], url=url, source=board.provider,
                      contact=contact) for url, title, location in matches[:80]]
+
+    if board.company == "Breeur Solutions":
+        # Only role cards in the open-roles section with a role-specific mailto.
+        section = re.search(r"Roles open now[.]</h2>(.*?)</section>", document, re.S | re.I)
+        if not section:
+            return []
+        matches = re.findall(
+            r'<div class="job rv"><h3>([^<]+)</h3><div><span class="tag">([^<]+)</span></div>'
+            r'((?:(?!<div class="job rv">).)*?)<a[^>]*href="mailto:([^"?]+)[^"]*"[^>]*>Apply for This Position',
+            section[1], re.S | re.I,
+        )
+        result = []
+        for title, location, _, email in matches[:20]:
+            contact = published_application_contact(board.company, "Apply by email: " + email, board.slug)
+            if contact:
+                contact["includeRoleInSubject"] = True
+                result.append(dict(name=board.company, title=html.unescape(title).strip(),
+                                   location=html.unescape(location).strip(), url=board.slug,
+                                   source=board.provider, contact=contact))
+        return result
+
+    if board.company == "GIRI Tech Services":
+        markets = re.search(r">\s*Bengaluru\s*(?:&amp;|&)\s*Kolkata\s*</li>", document, re.I)
+        role = re.search(
+            r'id="job-3".*?<span class="gt-job-title">(Software Developer Intern)</span>'
+            r'<span class="gt-job-meta"><span>Internship</span><span>[1-9][0-9]* openings?</span>'
+            r'(?:(?!id="job-[0-9]+").){0,12000}?<small class="gt-job-note">(.{1,500}?)</small>',
+            document, re.S | re.I,
+        )
+        if not markets or not role:
+            return []
+        url = board.slug + "#job-3"
+        contact = published_application_contact(board.company, role[2], url)
+        return [dict(name=board.company, title=role[1], location="Bengaluru / Kolkata (confirm location)",
+                     url=url, source=board.provider, contact=contact)]
 
     links = set(re.findall(r'href="(/career/[a-z]{2,6}-[0-9]{4}-[0-9]{2})"', document, re.I))
     async def job(path):
@@ -276,45 +316,99 @@ async def _public_postings() -> tuple[list[dict], int]:
         return rows, completed
 
 
-async def search_companies(role: str, locations: list[str], goal: str = "Internship", limit: int = 10) -> dict:
-    postings, boards_checked = await _public_postings()
-    buckets = {city: deque() for city in locations}
-    for post in postings:
-        if bool(_INTERNSHIP.search(post["title"])) != (goal == "Internship") or not _matches_role(post["title"], role):
-            continue
-        for city in buckets:
-            if _matches_city(post["location"], city):
-                buckets[city].append(post)
-    for city, entries in buckets.items():
-        buckets[city] = deque(sorted(entries, key=lambda job: not job.get("contact")))
+async def _tracker_postings() -> tuple[list[dict], int]:
+    """Cache public tracker leads independently; draft preparation uses official data only."""
+    from services.job_tracker_sources import fetch_tracker_postings
+
+    global _tracker_cache
+    now = time.monotonic()
+    if _tracker_cache and _tracker_cache[0] > now:
+        return _tracker_cache[1:]
+    async with _tracker_lock:
+        now = time.monotonic()
+        if _tracker_cache and _tracker_cache[0] > now:
+            return _tracker_cache[1:]
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(8, connect=4), follow_redirects=False) as client:
+                rows, checked = await asyncio.wait_for(fetch_tracker_postings(client), timeout=9)
+        except (TimeoutError, httpx.HTTPError, ImportError, OSError, ValueError) as exc:
+            log.info("India tracker sources temporarily unavailable (%s)", type(exc).__name__)
+            rows, checked = [], 0
+        _tracker_cache = (now + (_CACHE_TTL if checked else 60), rows, checked)
+        return rows, checked
+
+
+def _company_key(company: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", company.casefold())
+
+
+async def search_companies(
+    role: str, locations: list[str], goal: str = "Internship",
+    limit: int = 60, *, include_trackers: bool = False,
+) -> dict:
+    if include_trackers:
+        (postings, boards_checked), (tracker_leads, trackers_checked) = await asyncio.gather(
+            _public_postings(), _tracker_postings(),
+        )
+    else:
+        postings, boards_checked = await _public_postings()
+        tracker_leads, trackers_checked = [], 0
+    max_results = max(1, min(limit, 60))
     companies, seen = [], set()
-    while any(buckets.values()) and len(companies) < max(1, min(limit, 10)):
-        for city, entries in buckets.items():
-            while entries:
-                job = entries.popleft()
-                key = job["name"]
-                if key in seen:
-                    continue
-                seen.add(key)
-                companies.append({
-                    "name": job["name"], "title": job["title"], "location": city, "url": job["url"],
-                    "snippet": f"{job['title']} · {job['location']}", "source": job["source"],
-                    "provenanceUrl": job["url"], "contacts": [job["contact"]] if job.get("contact") else [],
-                })
-                break
-            if len(companies) >= max(1, min(limit, 10)):
-                break
-    if not boards_checked:
+    # Prefer a current email listing over any site-only result for the same company.
+    stages = ([job for job in postings if job.get("contact")],
+              [job for job in postings if not job.get("contact")], tracker_leads)
+    for tier, jobs in enumerate(stages):
+        buckets = {city: deque() for city in locations}
+        for job in jobs:
+            if bool(_INTERNSHIP.search(job["title"])) != (goal == "Internship") or not _matches_role(job["title"], role):
+                continue
+            for city in buckets:
+                if _matches_city(job["location"], city):
+                    buckets[city].append(job)
+        while any(buckets.values()) and len(companies) < max_results:
+            for city, entries in buckets.items():
+                while entries:
+                    job = entries.popleft()
+                    key = _company_key(job["name"])
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    row = {
+                        "name": job["name"], "title": job["title"], "location": city, "url": job["url"],
+                        "snippet": f"{job['title']} · {job['location']}", "source": job["source"],
+                        "provenanceUrl": job["url"], "contacts": [job["contact"]] if tier == 0 else [],
+                    }
+                    if tier == 2:
+                        row.update(trackerUrl=job["trackerUrl"], availability="check_on_company_site")
+                    companies.append(row)
+                    break
+                if len(companies) >= max_results:
+                    break
+    if not boards_checked and not trackers_checked:
         message = "Employer job boards are temporarily unavailable. Try again shortly or add a public source manually."
     elif not companies:
         message = "No matching jobs on the employer boards checked. Try another city or role, or add a public listing manually."
     else:
-        message = "Matches from employer job boards. We show an email only when the listing explicitly publishes it for applications."
+        message = ("Results match this campaign’s role and cities. Email applications require a published employer address. "
+                   "Check tracker leads on the company site before applying.")
     if 0 < boards_checked < len(BOARDS):
         message += " Some boards did not respond."
-    return {"configured": True, "source": "public_employer_boards", "companies": companies,
-            "message": message, "boardsChecked": boards_checked}
+    if include_trackers and not trackers_checked:
+        message += " India job trackers did not respond."
+    return {"configured": True, "source": "employer_boards_and_trackers" if include_trackers else "public_employer_boards",
+            "companies": companies, "message": message, "boardsChecked": boards_checked, "trackersChecked": trackers_checked}
 
 
 async def lookup_company(name: str, url: Optional[str] = None) -> dict:
     return {"name": name, "url": _safe_url(url), "verified": False, "contacts": []}
+
+
+def has_current_application_address(companies: list[dict], draft: dict) -> bool:
+    """A role/company listing must still publish the same approved address."""
+    return any(
+        row["name"] == draft["company"] and not row.get("trackerUrl")
+        and (not draft.get("listingUrl") or row["url"] == draft["listingUrl"])
+        and any(contact["email"] == draft["recipient"] for contact in row.get("contacts", []))
+        for row in companies
+    )

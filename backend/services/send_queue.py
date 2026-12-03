@@ -208,6 +208,14 @@ async def _deliver_claimed(item: dict, send_fn) -> dict:
             })
             if not draft:
                 raise HTTPException(409, "The reviewed draft changed. No message was sent.")
+            # Also check on retries: a tracker lead alone is never enough to address a résumé.
+            from services.company_discovery import has_current_application_address, search_companies
+            campaign = await _db_or_503().agent_campaigns.find_one({"_id": draft["campaign"], "userId": uid})
+            if not campaign:
+                raise HTTPException(409, "The application campaign no longer exists.")
+            found = await search_companies(role=campaign["role"], locations=campaign["locations"], goal=campaign["goal"])
+            if not has_current_application_address(found["companies"], draft):
+                raise HTTPException(409, "Could not reconfirm this opening and address from the employer.")
             attachment = await get_resume_attachment(uid, metadata["resumeVersion"])
             result = await send_email(uid, item["recipient"], item["subject"], item["body"],
                                       attachment=attachment, expected_sender=metadata["senderEmail"])

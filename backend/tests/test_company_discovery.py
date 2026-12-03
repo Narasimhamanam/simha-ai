@@ -86,3 +86,26 @@ def test_no_matches_and_outage_are_distinct(monkeypatch):
 def test_never_guess_published_application_address(markup, expected):
     contact = discovery.published_application_contact("Stripe", markup, "https://stripe.com/jobs/sample")
     assert (contact["email"] if contact else None) == expected
+
+
+def test_tracker_leads_are_city_filtered_and_website_only(monkeypatch):
+    url = "https://careers.example.test/listing/1"
+    official = dict(name="Example Tech", title="Software Engineer Intern", location="Bengaluru", url=url,
+                    source="Official careers", contact={"email": "careers@example.test", "source": url})
+    lead = dict(name="Another Tech", title="Software Developer Intern", location="Hyderabad", url="https://example.org/jobs/2",
+                source="GitHub tracker", trackerUrl="https://github.com/example/tracker",
+                contact={"email": "untrusted@example.org", "source": url})
+    duplicate = {**lead, "name": "example-tech"}
+    wrong_city = {**lead, "name": "Outside City", "location": "Chennai"}
+    monkeypatch.setattr(discovery, "_public_postings", AsyncMock(return_value=([official], len(discovery.BOARDS))))
+    source = AsyncMock(return_value=([lead, duplicate, wrong_city], 2))
+    monkeypatch.setattr(discovery, "_tracker_postings", source)
+    result = asyncio.run(discovery.search_companies("Software Developer", ["Bengaluru", "Hyderabad"], include_trackers=True))
+    assert result["trackersChecked"] == 2
+    assert [row["name"] for row in result["companies"]] == ["Example Tech", "Another Tech"]
+    assert result["companies"][0]["contacts"] == [official["contact"]]
+    assert result["companies"][1]["contacts"] == []
+    assert result["companies"][1]["availability"] == "check_on_company_site"
+    direct = asyncio.run(discovery.search_companies("Software Developer", ["Bengaluru", "Hyderabad"]))
+    assert [row["name"] for row in direct["companies"]] == ["Example Tech"]
+    assert source.await_count == 1
