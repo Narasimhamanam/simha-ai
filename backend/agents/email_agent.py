@@ -1,10 +1,12 @@
 import os
 import json
+import logging
 import re
 from typing import Optional
 from dotenv import load_dotenv
 
 load_dotenv()
+logger = logging.getLogger('uvicorn.error')
 
 
 EMAIL_SYSTEM_PROMPT = """You are an expert email writing assistant integrated into Simha AI.
@@ -12,7 +14,8 @@ EMAIL_SYSTEM_PROMPT = """You are an expert email writing assistant integrated in
 Your job is to generate a well-structured, compelling, and context-aware email based on the user's specifications.
 
 RULES:
-1. Extract or infer the recipient email or name if provided.
+1. Use only recipient names and email addresses explicitly provided. Never invent addresses or claims.
+   Write the actual email, not a repetition of the user's request.
 2. Generate a concise, high-impact subject line matching the requested tone.
 3. Write an email body with appropriate greeting, clear body paragraphs, and professional closing.
 4. Strictly adapt to the requested tone: Professional, Casual, Urgent, Formal, Friendly, or Persuasive.
@@ -39,12 +42,10 @@ def _call_groq_for_email(user_context: str) -> Optional[str]:
 
     try:
         from groq import Groq
-        client = Groq(api_key=api_key)
-        models = [
-            os.getenv("AI_MODEL", "llama-3.3-70b-versatile"),
-            "llama-3.1-8b-instant",
-            "mixtral-8x7b-32768",
-        ]
+        client = Groq(api_key=api_key, timeout=6.0, max_retries=0)
+        models = dict.fromkeys(filter(None, (
+            os.getenv("EMAIL_GROQ_MODEL"), "openai/gpt-oss-20b",
+        )))
         for model in models:
             try:
                 completion = client.chat.completions.create(
@@ -54,14 +55,15 @@ def _call_groq_for_email(user_context: str) -> Optional[str]:
                         {"role": "user", "content": user_context},
                     ],
                     temperature=0.4,
-                    max_tokens=1024,
+                    max_completion_tokens=1800,
+                    response_format={"type": "json_object"},
                 )
                 return completion.choices[0].message.content.strip()
             except Exception as e:
-                print(f"[EmailAgent] Groq attempt with {model} failed: {e}")
+                logger.warning("Email draft Groq request failed status=%s", getattr(e, "status_code", None))
                 continue
-    except Exception as exc:
-        print(f"[EmailAgent] Groq initialization failed: {exc}")
+    except Exception:
+        logger.warning("Email draft Groq initialization failed.")
     return None
 
 
@@ -72,7 +74,8 @@ def _call_gemini_for_email(user_context: str) -> Optional[str]:
 
     try:
         import httpx
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+        model = os.getenv("EMAIL_GEMINI_MODEL", "gemini-3.1-flash-lite")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         payload = {
             "contents": [
                 {
@@ -83,18 +86,21 @@ def _call_gemini_for_email(user_context: str) -> Optional[str]:
             ],
             "generationConfig": {
                 "temperature": 0.4,
-                "maxOutputTokens": 1024,
+                "maxOutputTokens": 1800,
+                "responseMimeType": "application/json",
             },
         }
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(url, json=payload)
+        with httpx.Client(timeout=8.0) as client:
+            resp = client.post(url, json=payload, headers={"X-Goog-Api-Key": gemini_key})
             if resp.status_code == 200:
                 data = resp.json()
                 parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
                 if parts:
                     return parts[0].get("text", "").strip()
+            else:
+                logger.warning("Email draft Gemini request failed status=%s", resp.status_code)
     except Exception as exc:
-        print(f"[EmailAgent] Gemini attempt failed: {exc}")
+        logger.warning("Email draft Gemini request failed reason=%s", type(exc).__name__)
     return None
 
 
@@ -110,13 +116,11 @@ def _smart_fallback_email(
     """Generate a clean, structured draft when external AI provider is offline/unreachable."""
     greeting = f"Hi {recipient_name}," if recipient_name else "Dear Team,"
     signoff = sender_name if sender_name else "Best regards,\n[Your Name]"
-    subject = f"Project Update: {prompt[:40]}" if len(prompt) > 10 else "Important Update"
-    
+    subject = "[Add a subject]"
     body = (
         f"{greeting}\n\n"
-        f"I am writing regarding the following matter:\n{prompt}\n\n"
-        f"{context + chr(10) + chr(10) if context else ''}"
-        f"Please let me know if you have any questions or require additional details.\n\n"
+        "[Explain why you’re writing.]\n\n"
+        "[Add the key details and a clear next step.]\n\n"
         f"{signoff}"
     )
 
@@ -126,7 +130,7 @@ def _smart_fallback_email(
         "subject": subject,
         "body": body,
         "tone": tone.lower() if tone else "professional",
-        "suggestions": "Generated using Simha core template. Customize specifics before sending.",
+        "suggestions": "AI drafting is temporarily unavailable. This is an editable template, not a generated draft.",
     }
 
 
@@ -160,47 +164,37 @@ def generate_email_draft(
 
     user_context = "\n".join(user_context_parts)
 
-    raw = _call_groq_for_email(user_context)
-    if not raw:
-        raw = _call_gemini_for_email(user_context)
+    for provider in (_call_groq_for_email, _call_gemini_for_email):
+        raw = provider(user_context)
+        if not raw:
+            continue
+        try:
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
+            data = json.loads(cleaned)
+            if not isinstance(data, dict):
+                continue
+            subject, body = data.get("subject"), data.get("body")
+            if not isinstance(subject, str) or not isinstance(body, str) or not subject.strip() or not body.strip():
+                continue
+            if prompt.casefold() in body.casefold() and len(prompt) >= 24:
+                continue
+            return {
+                "to": recipient_email or "",
+                "cc": "",
+                "subject": " ".join(subject.splitlines()).strip()[:200],
+                "body": body.strip(),
+                "tone": tone or "professional",
+                "suggestions": data["suggestions"].strip()[:300] if isinstance(data.get("suggestions"), str) else "",
+                "draft_source": "ai",
+            }
+        except (ValueError, TypeError):
+            continue
 
-    if not raw:
-        return _smart_fallback_email(
-            prompt=prompt,
-            sender_name=sender_name,
-            recipient_name=recipient_name,
-            recipient_email=recipient_email,
-            context=context,
-            tone=tone,
+    return {
+        **_smart_fallback_email(
+            prompt=prompt, sender_name=sender_name, recipient_name=recipient_name,
+            recipient_email=recipient_email, context=context, tone=tone,
             additional_instructions=additional_instructions,
-        )
-
-    # Clean markdown fences or surrounding chatter
-    cleaned = raw.strip()
-    match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-    if match:
-        cleaned = match.group(0)
-
-    try:
-        data = json.loads(cleaned)
-    except json.JSONDecodeError:
-        data = {
-            "to": recipient_email or "",
-            "cc": "",
-            "subject": f"Regarding: {prompt[:35]}",
-            "body": raw.replace("```json", "").replace("```", "").strip(),
-            "tone": tone or "professional",
-            "suggestions": "Please review and edit before sending.",
-        }
-
-    # Ensure all required fields exist
-    if not data.get("to") and recipient_email:
-        data["to"] = recipient_email
-    if not data.get("tone"):
-        data["tone"] = tone or "professional"
-    if "subject" not in data or not data["subject"]:
-        data["subject"] = f"Regarding: {prompt[:40]}"
-    if "body" not in data:
-        data["body"] = prompt
-
-    return data
+        ),
+        "draft_source": "template",
+    }
