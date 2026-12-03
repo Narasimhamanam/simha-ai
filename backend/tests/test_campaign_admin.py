@@ -181,3 +181,27 @@ def test_worker_never_claims_an_approval_during_a_campaign_mutation(api, monkeyp
 
     asyncio.run(run())
     sender.assert_not_called()
+
+
+def test_campaign_edit_audit_contains_only_safe_categories_and_is_bounded(api, monkeypatch):
+    client, db, identity = api
+    _, _, path = setup_campaign(api, monkeypatch)
+    row = db.agent_campaigns.docs[0]
+    now = datetime.now(timezone.utc)
+    row["deliveryAudit"] = [{"event": "paused", "at": now}] * 20
+    private_note = "private campaign note never copied into audit"
+    edited = client.patch(path, json={**CAMPAIGN, "instructions": private_note, "role": "New role"})
+    assert edited.status_code == 200, edited.text
+    events = edited.json()["deliveryAudit"]
+    assert len(events) == 20
+    assert set(events[-1]) == {"event", "at", "categories"}
+    assert events[-1]["event"] == "edited"
+    assert events[-1]["categories"] == ["role", "instructions"]
+    assert private_note not in repr(row["deliveryAudit"])
+    assert "New role" not in repr(row["deliveryAudit"])
+    row["deliveryAudit"][-1]["categories"].append(private_note)
+    row["deliveryAudit"][-1]["raw"] = private_note
+    unchanged = client.patch(path, json={**CAMPAIGN, "revision": 1, "instructions": private_note, "role": "New role"})
+    assert unchanged.json()["deliveryAudit"] == events
+    identity["uid"] = "second-user"
+    assert client.get("/api/agent/campaigns").json() == []

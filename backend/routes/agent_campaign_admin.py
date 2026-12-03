@@ -8,7 +8,8 @@ from pymongo import ReturnDocument
 from database import _get_db
 from routes.agent_mode import Campaign, agent_user
 from services.campaign_state import (
-    campaign_delivery_paused, campaign_response, campaign_revision, campaign_write_guard, require_active_campaign,
+    append_campaign_audit, campaign_delivery_paused, campaign_edit_categories, campaign_response,
+    campaign_revision, campaign_write_guard, require_active_campaign,
 )
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Mode"])
@@ -31,6 +32,10 @@ async def _change(db, uid: str, campaign_id: str, revision: int | None, changes:
         fields = {**changes, "revision": campaign_revision(row) + 1, "updatedAt": now}
         if archive:
             fields["archivedAt"] = now
+        elif categories := campaign_edit_categories(row, changes):
+            fields["deliveryAudit"] = append_campaign_audit(
+                row, {"event": "edited", "at": now, "categories": categories},
+            )
         updated = await db.agent_campaigns.find_one_and_update(
             {"_id": campaign_id, "userId": uid, "archivedAt": None, "revision": row.get("revision"),
              "writeLease": row["writeLease"], "writeLeaseUntil": {"$gt": now}},
@@ -93,7 +98,7 @@ async def _set_delivery_state(db, uid: str, campaign_id: str, revision: int, pau
         entry = {"event": "paused" if paused else "resumed", "at": now}
         fields = {
             "deliveryPaused": paused, "deliveryPausedAt": now if paused else None,
-            "deliveryAudit": (list(held.get("deliveryAudit") or []) + [entry])[-20:],
+            "deliveryAudit": append_campaign_audit(held, entry),
             "revision": prior + 1, "updatedAt": now,
         }
         updated = await db.agent_campaigns.find_one_and_update(

@@ -7,6 +7,26 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 
 CAMPAIGN_WRITE_LEASE = timedelta(seconds=90)
+CAMPAIGN_AUDIT_LIMIT = 20
+CAMPAIGN_EDIT_CATEGORIES = {
+    "goal": ("goal", None),
+    "role": ("role", None),
+    "locations": ("locations", []),
+    "stipend": ("compensation", None),
+    "instructions": ("instructions", ""),
+    "outreach_mode": ("sending_mode", "draft_only"),
+    "min_match_score": ("match_threshold", 50),
+}
+AUDIT_CATEGORIES = tuple(category for category, _ in CAMPAIGN_EDIT_CATEGORIES.values())
+
+
+def append_campaign_audit(row: dict, entry: dict) -> list[dict]:
+    return (list(row.get("deliveryAudit") or []) + [entry])[-CAMPAIGN_AUDIT_LIMIT:]
+
+
+def campaign_edit_categories(row: dict, changes: dict) -> list[str]:
+    return [category for field, (category, default) in CAMPAIGN_EDIT_CATEGORIES.items()
+            if field in changes and row.get(field, default) != changes[field]]
 
 
 def campaign_revision(campaign: dict) -> int:
@@ -90,13 +110,24 @@ async def confirm_campaign_write_guard(db, row: dict):
 
 
 def campaign_response(row: dict):
-    audit = [{"event": d["event"], "at": _utc(d["at"])} for d in row.get("deliveryAudit", [])[-20:]
-             if d.get("event") in {"paused", "resumed"} and isinstance(d.get("at"), datetime)]
-    response = {**{k: v for k, v in row.items() if not k.startswith("writeLease")},
+    audit = []
+    for item in (row.get("deliveryAudit") or [])[-CAMPAIGN_AUDIT_LIMIT:]:
+        if not isinstance(item, dict) or not isinstance(item.get("at"), datetime):
+            continue
+        event = item.get("event")
+        if event in ("paused", "resumed"):
+            audit.append({"event": event, "at": _utc(item["at"])})
+        elif event == "edited" and isinstance(item.get("categories"), list):
+            categories = [name for name in AUDIT_CATEGORIES if name in item["categories"]]
+            if categories:
+                audit.append({"event": event, "at": _utc(item["at"]), "categories": categories})
+    response = {**{k: v for k, v in row.items() if not k.startswith("writeLease") and k != "deliveryAudit"},
                 "revision": campaign_revision(row)}
     if "deliveryPaused" in row:
         response.update(deliveryPaused=campaign_delivery_paused(row),
-                        deliveryPausedAt=_utc(row.get("deliveryPausedAt")), deliveryAudit=audit)
+                        deliveryPausedAt=_utc(row.get("deliveryPausedAt")))
+    if audit or "deliveryPaused" in row:
+        response["deliveryAudit"] = audit
     return response
 
 

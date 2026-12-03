@@ -11,6 +11,7 @@ import AgentApplicationTracker from "../components/AgentApplicationTracker";
 import AgentInterviewInvite from "../components/AgentInterviewInvite";
 import AgentResumeTools from "../components/AgentResumeTools";
 import AgentJobPreferences from "../components/AgentJobPreferences";
+import AgentPortfolioButton from "../components/AgentPortfolioButton";
 import { MAX_EMAIL_BATCH, isDraftEligibleForBatch, prepareBatch, splitDiscoveryResults, toggleBatchSelection } from "../services/agentBatch";
 
 import AgentBatchStatus from "../components/AgentBatchStatus";
@@ -20,6 +21,17 @@ import {
   canApprovePreview, findWebsiteApplication, isBatchInProgress, listingKey, listingTitle,
   mostRelevantBatch, normalizeWebsiteApplications, parseAgentTimestamp, readTabValue, writeTabValue,
 } from "../services/persistedAgentBatches";
+
+const CAMPAIGN_EDIT_LABELS = {
+  goal: "Job type", role: "Role", locations: "Locations", compensation: "Compensation",
+  instructions: "Instructions", sending_mode: "Sending mode", match_threshold: "Match threshold",
+};
+function campaignAuditLabel(event) {
+  if (event.event === "paused") return "Delivery paused";
+  if (event.event === "resumed") return "Delivery resumed";
+  const labels = (event.categories || []).map((category) => CAMPAIGN_EDIT_LABELS[category]).filter(Boolean);
+  return labels.length ? `Campaign edited: ${labels.join(", ")}` : "Campaign edited";
+}
 
 const CAMPAIGN_STORAGE = "simha-agent-selected-campaign";
 const openingCheckKey = (campaignId, url, title) => JSON.stringify([campaignId, url, title || ""]);
@@ -1416,11 +1428,11 @@ export default function AgentMode({ navigate, onReauth }) {
                   )}
                   {Array.isArray(activeCampaign?.deliveryAudit) && activeCampaign.deliveryAudit.length > 0 && (
                     <details className="text-xs">
-                      <summary className="cursor-pointer font-semibold">Campaign delivery history</summary>
+                      <summary className="cursor-pointer font-semibold">Campaign activity</summary>
                       <ol className="mt-2 space-y-1">
                         {activeCampaign.deliveryAudit.slice(-12).map((event, index) => (
                           <li key={index}>
-                            {event.event === "paused" ? "Delivery paused" : event.event === "resumed" ? "Delivery resumed" : "Delivery updated"}
+                            {campaignAuditLabel(event)}
                             {event.at && ` · ${new Date(parseAgentTimestamp(event.at)).toLocaleString()}`}
                           </li>
                         ))}
@@ -1851,6 +1863,8 @@ export default function AgentMode({ navigate, onReauth }) {
                               className="mt-1 w-full rounded border border-[var(--border)] bg-transparent p-2 text-sm"
                             />
                           </label>
+
+                          {draft.status === "Drafted" && <AgentPortfolioButton disabled={busy || Boolean(batchReview)} />}
 
                           <div className="flex flex-wrap gap-2 pt-1">
                             {(draft.status === "Drafted" || draft.status === "Approved") && (
