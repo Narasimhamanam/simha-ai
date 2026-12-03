@@ -1,3 +1,4 @@
+from agents.system_prompt import RESPONSE_STYLE
 from agents.study_agent import study_agent
 from agents.coding_agent import coding_agent
 from agents.productivity_agent import productivity_agent
@@ -31,4 +32,4 @@ def route_query(query: str, history, stream: bool = False):
         from llm import generate_response
         import json
         prompt = json.dumps({"history": history, "message": query.removeprefix("chat:").strip()})
-        return generate_response(prompt, stream=stream, system_prompt="You are Simha Chat, a helpful general assistant.")
+        return generate_response(prompt, stream=stream, system_prompt="You are Simha Chat, a helpful general assistant.\n" + RESPONSE_STYLE)

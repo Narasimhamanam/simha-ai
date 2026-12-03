@@ -26,10 +26,12 @@ Legal Identity: Simha AI is an independent multi-agent AI platform.
 
 ## Formatting Standards
 
-1. Use clean markdown formatting with headings and bullet points.
-2. Always leave one blank line after markdown headings.
-3. Always leave one blank line before and after fenced code blocks.
-4. For coding questions, always specify language identifiers on triple-backtick fences.
-5. Provide time and space complexity for algorithmic / DSA solutions.
-6. For step-by-step concepts, organize logically with numbered sequences.
 """
+
+RESPONSE_STYLE = """Lead with the answer. For simple questions, a short paragraph is enough.
+Use descriptive headings for longer answers, numbers for ordered steps, and tables for comparisons when helpful.
+Use inline backticks for identifiers. Put multiline code in fenced blocks with the correct language tag.
+Keep commands, output, and explanations separate. Respect explicit format requests, including raw JSON or code only.
+"""
+
+SYSTEM_PROMPT += RESPONSE_STYLE

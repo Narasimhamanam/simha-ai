@@ -5,10 +5,7 @@ import {
   Lock
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
+import AssistantReply from "./AssistantReply";
 import API from "../services/api";
 import { BACKEND_URL } from "../services/backendUrl.js";
 import { readEvents } from "../services/chatStream";
@@ -77,7 +74,6 @@ export default function ChatArea({
   const [selectedImage, setSelectedImage] = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
   const [uploading, setUploading] = useState(false);
-  const [copiedCodeId, setCopiedCodeId] = useState("");
   const [copiedMsgIdx, setCopiedMsgIdx] = useState(null);
   const [showAgentPicker, setShowAgentPicker] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -103,16 +99,6 @@ export default function ChatArea({
     ta.style.height = "auto";
     ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
   }, [input]);
-
-  const copyCode = async (text, id) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedCodeId(id);
-      setTimeout(() => setCopiedCodeId(""), 2000);
-    } catch {
-      /* clipboard write error ignored */
-    }
-  };
 
   const copyMsg = async (text, idx) => {
     try {
@@ -480,61 +466,7 @@ export default function ChatArea({
                         {isUser ? (
                           <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
                         ) : (
-                          <div className="markdown-content">
-                            <ReactMarkdown
-                              remarkPlugins={[remarkGfm]}
-                              components={{
-                                table: ({ children }) => (
-                                  <div className="markdown-table-wrapper"><table>{children}</table></div>
-                                ),
-                                code({ inline, className, children, ...props }) {
-                                  const match = /language-(\w+)/.exec(className || "");
-                                  const lang = match ? match[1] : "";
-                                  const code = String(children).replace(/\n$/, "");
-                                  const cId = `c_${idx}_${Math.random().toString(36).slice(2, 8)}`;
-                                  if (!inline && match) {
-                                    return (
-                                      <div className="my-3 rounded-xl overflow-hidden glass-panel border-t-2 border-t-[var(--primary)]">
-                                        <div className="flex items-center justify-between px-3.5 py-1.5 text-[11px] font-mono border-b border-[var(--border)] text-[var(--muted)]">
-                                          <span className="text-[var(--primary)]">{lang}</span>
-                                          <button
-                                            onClick={() => copyCode(code, cId)}
-                                            className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-text/5 transition"
-                                          >
-                                            {copiedCodeId === cId ? (
-                                              <>
-                                                <Check size={11} className="text-success" />
-                                                <span className="text-success">Copied</span>
-                                              </>
-                                            ) : (
-                                              <>
-                                                <Copy size={11} />
-                                                <span>Copy</span>
-                                              </>
-                                            )}
-                                          </button>
-                                        </div>
-                                        <div className="p-3 text-[13px] font-mono leading-relaxed overflow-x-auto">
-                                          <SyntaxHighlighter
-                                            style={oneDark}
-                                            language={lang}
-                                            PreTag="div"
-                                            customStyle={{ margin: 0, padding: 0, background: "transparent", fontSize: "13px" }}
-                                            {...props}
-                                          >
-                                            {code}
-                                          </SyntaxHighlighter>
-                                        </div>
-                                      </div>
-                                    );
-                                  }
-                                  return <code className={className} {...props}>{children}</code>;
-                                },
-                              }}
-                            >
-                              {msg.content || (loading && idx === activeChat.messages.length - 1 ? "Synthesizing response..." : "")}
-                            </ReactMarkdown>
-                          </div>
+                          <AssistantReply>{msg.content || (loading && idx === activeChat.messages.length - 1 ? "Synthesizing response..." : "")}</AssistantReply>
                         )}
                       </div>
 
