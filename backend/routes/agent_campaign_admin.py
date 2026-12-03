@@ -21,7 +21,7 @@ async def _change(db, uid: str, campaign_id: str, revision: int | None, changes:
         # Approval takes this same lease before changing the batch to approved.
         active = await db.agent_outreach_batches.find_one({
             "userId": uid, "campaignId": campaign_id,
-            "status": {"$in": ["approved", "running", "recovering"]},
+            "status": {"$in": ["approved", "running", "recovering", "paused"]},
         }, {"_id": 1})
         if active:
             raise HTTPException(409, "Wait for the active batch to finish or cancel it before changing the campaign.")

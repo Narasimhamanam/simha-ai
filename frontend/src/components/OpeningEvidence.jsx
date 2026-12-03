@@ -11,7 +11,7 @@ function publicLink(value) {
 
 export default function OpeningEvidence({ opening, email = false }) {
   const contact = email ? opening.contacts?.[0] : null;
-  const emailSource = publicLink(opening.email_source || contact?.source || contact?.sourceUrl || opening.provenanceUrl || opening.url);
+  const emailSource = publicLink(opening.contactEvidence?.sourceUrl || opening.email_source || contact?.source || contact?.sourceUrl);
   const listingSource = publicLink(opening.source_url || opening.provenanceUrl || opening.apply_url || opening.url);
   const compensation = stringValue(opening.pay || opening.compensation);
   const compensationSource = compensation ? publicLink(opening.compensation_source || opening.pay_source || opening.compensationSource) : null;
@@ -21,6 +21,12 @@ export default function OpeningEvidence({ opening, email = false }) {
   const hasScore = Number.isInteger(score) && score >= 0 && score <= 100;
   const workMode = (stringValue(opening.work_mode) || stringValue(opening.workMode)).replaceAll("_", " ");
   const sourceLabel = stringValue(opening.source_type || opening.source).replaceAll("_", " ");
+  const checked = opening.listingCheckedAt ? new Date(opening.listingCheckedAt) : null;
+  const deadline = /^\d{4}-\d{2}-\d{2}$/.test(opening.application_deadline || "") ? opening.application_deadline : "";
+  const duration = opening.internship_duration;
+  const requirements = Array.isArray(opening.eligibility_requirements)
+    ? opening.eligibility_requirements.filter((row) => stringValue(row?.evidence)).slice(0, 6)
+    : [];
   const leads = !email && Array.isArray(opening.provider_leads)
     ? opening.provider_leads.filter((lead) => lead?.permission === "not_authorized" && stringValue(lead.email))
     : [];
@@ -50,8 +56,17 @@ export default function OpeningEvidence({ opening, email = false }) {
             {compensationSource && <> · <a href={compensationSource} target="_blank" rel="noreferrer" className="underline">Compensation source</a></>}
           </dd>
         </div>
+        {deadline && <div>
+          <dt className="inline font-semibold">Published application deadline: </dt><dd className="inline">{deadline}</dd>
+        </div>}
+        {Number.isFinite(duration?.value) && stringValue(duration?.unit) && <div>
+          <dt className="inline font-semibold">Published duration: </dt><dd className="inline">{duration.value} {duration.unit}</dd>
+        </div>}
         {matches.length > 0 && (
           <div><dt className="inline font-semibold">Skills matching your résumé: </dt><dd className="inline">{matches.join(", ")}</dd></div>
+        )}
+        {checked && !Number.isNaN(checked.valueOf()) && (
+          <div><dt className="inline font-semibold">Employer source checked: </dt><dd className="inline">{checked.toLocaleString()}</dd></div>
         )}
         {opening.trackerUrl || opening.tracker_url ? (
           <div><dt className="inline font-semibold">Source: </dt><dd className="inline">Tracker lead. Check whether it is still open on the employer’s site.</dd></div>
@@ -61,6 +76,20 @@ export default function OpeningEvidence({ opening, email = false }) {
           </dd></div>
         )}
       </dl>
+      {requirements.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer font-semibold">Published eligibility requirements</summary>
+          <ul className="mt-1 list-disc pl-4">{requirements.map((item, index) => <li key={index}>{item.evidence}</li>)}</ul>
+        </details>
+      )}
+      {Array.isArray(opening.riskFlags) && opening.riskFlags.length > 0 && (
+        <div className="rounded border border-amber-500/40 p-2 text-xs">
+          <p className="font-semibold">Check before sharing personal information</p>
+          <ul className="list-disc pl-4">{opening.riskFlags.map((flag, index) => (
+            <li key={index}>{typeof flag === "string" ? flag : flag.label || flag.message || "Review this entry on the employer source."}</li>
+          ))}</ul>
+        </div>
+      )}
       {leads.length > 0 && (
         <details className="text-xs">
           <summary className="cursor-pointer">Unverified contact leads (not for sending)</summary>

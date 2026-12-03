@@ -78,7 +78,7 @@ def test_deletion_revokes_file_before_cleanup_retry_without_losing_inflight_stat
     asyncio.run(run())
     assert batches.update_many.await_count == 2
     cancel, redact = [call.args for call in batches.update_many.await_args_list]
-    assert cancel[0] == {"userId": "owner", "resumeVersion": "version0", "status": {"$in": ["previewed", "approved"]}}
+    assert cancel[0] == {"userId": "owner", "resumeVersion": "version0", "status": {"$in": ["previewed", "approved", "paused"]}}
     assert cancel[1]["$set"]["status"] == "cancelled"
     assert "status" not in redact[1]["$set"]
     assert redact[1]["$set"]["resumeRevoked"] is True

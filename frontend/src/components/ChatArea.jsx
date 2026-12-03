@@ -8,7 +8,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import AssistantReply from "./AssistantReply";
 import API from "../services/api";
 import { BACKEND_URL } from "../services/backendUrl.js";
-import { readEvents } from "../services/chatStream";
+import { chatRequestFailure, persistedChatId, readEvents } from "../services/chatStream";
 import VoiceInput from "./VoiceInput";
 import SimhaLogo from "./SimhaLogo";
 
@@ -54,6 +54,9 @@ export default function ChatArea({
   setChats,
   activeChat,
   activeChatId,
+  onSavedChat,
+  onStartNewChat,
+  onSendStart,
   user,
   usage,
   fetchUsage,
@@ -77,8 +80,15 @@ export default function ChatArea({
   const [copiedMsgIdx, setCopiedMsgIdx] = useState(null);
   const [showAgentPicker, setShowAgentPicker] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [missingChat, setMissingChat] = useState(false);
 
   const streamController = useRef(null);
+  const currentWorkspaceRef = useRef(activeChatId);
+  useEffect(() => {
+    currentWorkspaceRef.current = activeChatId;
+    setMissingChat(false);
+    setErrorMessage("");
+  }, [activeChatId]);
   useEffect(() => {
     const stop = (event) => { if (event.key === "Escape") streamController.current?.abort(); };
     window.addEventListener("keydown", stop);
@@ -131,7 +141,8 @@ export default function ChatArea({
     const fd = new FormData();
     fd.append("file", file);
     if (user?.email) fd.append("user_email", user.email);
-    if (activeChatId) fd.append("chat_id", activeChatId);
+    const savedId = persistedChatId(activeChatId);
+    if (savedId) fd.append("chat_id", savedId);
     setUploading(true);
     setUploadState("uploading");
     setUploadErrorMsg("");
@@ -161,13 +172,15 @@ export default function ChatArea({
   };
 
   const handleSend = async (overrideText) => {
-    if (loading || uploading || !activeChatId) return;
+    if (loading || streamController.current || uploading || !activeChatId || missingChat) return;
     const text = (overrideText ?? input ?? "").trim();
     const file = selectedFile;
     const img = imagePreview;
     if (!text && !file && !img) return;
 
+    onSendStart?.();
     setErrorMessage("");
+    setMissingChat(false);
     const isFirst = (activeChat?.messages || []).length === 0;
     const userMsg = {
       role: "user",
@@ -182,7 +195,7 @@ export default function ChatArea({
     if (isFirst && text) {
       const title = generateChatTitle(text);
       setChats((p) => p.map((c) => (c.id === activeChatId ? { ...c, title } : c)));
-      API.patch(`/rename-chat/${activeChatId}`, { title }).catch(() => {});
+      if (persistedChatId(activeChatId)) API.patch(`/rename-chat/${activeChatId}`, { title }).catch(() => {});
     }
 
     setInput("");
@@ -194,6 +207,9 @@ export default function ChatArea({
     const controller = new AbortController();
     streamController.current = controller;
     setLoading(true);
+    let acceptedChatId = null;
+    let answerText = "";
+    let acceptedTurn = false;
 
     try {
       if (img) {
@@ -275,7 +291,7 @@ export default function ChatArea({
           body: JSON.stringify({
             query: text,
             message: text,
-            chat_id: activeChatId,
+            chat_id: persistedChatId(activeChatId),
             user_id: user?.email || "guest",
             agent: selectedAgent,
             doc_id: currentDocId,
@@ -286,11 +302,7 @@ export default function ChatArea({
 
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          const msg = err.detail?.message || err.detail || "Streaming error.";
-          if (res.status === 402) {
-            setErrorMessage("Daily usage limit reached. Upgrade to Simha Pro for 100 daily messages.");
-          }
-          throw new Error(msg);
+          throw chatRequestFailure(res.status, err.detail);
         }
 
         let acc = "";
@@ -306,9 +318,19 @@ export default function ChatArea({
         };
         try {
           for await (const { event, data } of readEvents(res.body)) {
+            if (event === "meta") {
+              acceptedTurn = true;
+              acceptedChatId = persistedChatId(data.chat_id);
+            }
             if (event === "error") throw new Error(data.message);
-            if (event === "done") finished = true;
-            if (event === "delta") acc += data.text;
+            if (event === "done") {
+              finished = true;
+              break;
+            }
+            if (event === "delta") {
+              acc += data.text;
+              answerText = acc;
+            }
             if (event === "sources") {
               const citations = new Set(data.map((s) => `[${s.filename} · p. ${s.page}]`));
               acc += "\n\n" + [...citations].join(" ");
@@ -322,9 +344,31 @@ export default function ChatArea({
         }
       }
     } catch (e) {
-      if (e.name === "AbortError") return;
+      if (controller.signal.aborted || e.name === "AbortError") {
+        updateMessages((messages) => {
+          const last = messages.at(-1);
+          if (last?.role !== "assistant") return messages;
+          return answerText
+            ? [...messages.slice(0, -1), { ...last, content: answerText, partial: true }]
+            : messages.slice(0, -1);
+        });
+        if (currentWorkspaceRef.current === activeChatId) setErrorMessage("Generation stopped.");
+        return;
+      }
+      if (e.staleChat && !acceptedTurn) {
+        // This error is guaranteed to occur before a turn was stored. Restore the
+        // composer, not the request; the user can explicitly send in a new chat.
+        updateMessages((messages) => messages.slice(0, -2));
+        setInput((draft) => draft || text);
+        if (file) setSelectedFile(file);
+        setMissingChat(true);
+        setErrorMessage(e.message);
+        return;
+      }
       setErrorMessage(e.message || "Generation interrupted.");
-      console.error("Simha Chat error:", e);
+      if (answerText) {
+        updateMessages((messages) => [...messages.slice(0, -1), { ...messages.at(-1), partial: true }]);
+      }
       updateMessages((m) => {
         const u = [...m];
         if (u[u.length - 1]?.role === "assistant" && !u[u.length - 1].content) {
@@ -338,6 +382,8 @@ export default function ChatArea({
         return u;
       });
     } finally {
+      if (!persistedChatId(activeChatId) && acceptedChatId) onSavedChat?.(activeChatId, acceptedChatId);
+      if (streamController.current === controller) streamController.current = null;
       setLoading(false);
       fetchUsage?.();
     }
@@ -470,6 +516,10 @@ export default function ChatArea({
                         )}
                       </div>
 
+                      {!isUser && msg.partial && (
+                        <p className="mt-1 text-xs text-[var(--muted)]">Partial reply. Generation did not finish.</p>
+                      )}
+
                       {/* Footer Actions */}
                       {!isUser && msg.content && (
                         <div className="mt-2 flex items-center justify-between text-[10px] text-[var(--muted)]">
@@ -525,9 +575,17 @@ export default function ChatArea({
         <div className="max-w-[680px] mx-auto w-full">
           {/* Error Banner */}
           {errorMessage && (
-            <div className="mb-2 px-3 py-1.5 rounded-xl bg-error/10 border border-error/20 text-error text-xs flex items-center justify-between animate-fade-in">
+            <div role="alert" className="mb-2 px-3 py-1.5 rounded-xl bg-error/10 border border-error/20 text-error text-xs flex flex-wrap items-center justify-between gap-2 animate-fade-in">
               <span>{errorMessage}</span>
-              <button onClick={() => setErrorMessage("")} className="text-[10px] underline ml-2 hover:text-error">Dismiss</button>
+              {missingChat && (
+                <button type="button" className="underline" onClick={() => {
+                  setMissingChat(false);
+                  setErrorMessage("");
+                  onStartNewChat?.();
+                  taRef.current?.focus();
+                }}>Start new workspace</button>
+              )}
+              <button onClick={() => { setMissingChat(false); setErrorMessage(""); }} className="text-[10px] underline ml-2 hover:text-error">Dismiss</button>
             </div>
           )}
 
@@ -705,7 +763,7 @@ export default function ChatArea({
               <button
                 onClick={() => loading ? streamController.current?.abort() : handleSend()}
                 aria-label={loading ? "Stop generating" : "Send message"}
-                disabled={!loading && ((!input.trim() && !selectedFile && !selectedImage) || quotaReached)}
+                disabled={!loading && ((!input.trim() && !selectedFile && !selectedImage) || quotaReached || missingChat)}
                 className="btn-simha !p-2 !rounded-xl disabled:opacity-30 disabled:cursor-not-allowed"
               >
                 {loading ? <span aria-hidden="true">■</span> : <ArrowUp size={15} strokeWidth={2.5} />}

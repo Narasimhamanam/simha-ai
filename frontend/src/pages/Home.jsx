@@ -1,5 +1,5 @@
 import AgentMode from "./AgentMode";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
 import ChatArea from "../components/ChatArea";
@@ -84,6 +84,7 @@ export default function Home() {
     { id: initialWorkspaceId, title: "New Workspace", messages: [] },
   ]);
   const [activeChatId, setActiveChatId] = useState(initialWorkspaceId);
+  const workspaceTouched = useRef(false);
 
   const [usage, setUsage] = useState({
     messages_used: 0,
@@ -146,28 +147,15 @@ export default function Home() {
       // 2. Fetch server chats in background
       try {
         const r = await API.get(`/get-chats/${encodeURIComponent(email)}`, { timeout: 12000 });
-        if (r.data && r.data.length > 0) {
-          setChats(r.data);
-          setActiveChatId((prev) => {
-            const exists = r.data.some((c) => c.id === prev);
-            return exists ? prev : r.data[0].id;
+        if (auth.currentUser?.email === email && r.data && r.data.length > 0) {
+          const preserveActive = workspaceTouched.current;
+          setChats((current) => {
+            if (!preserveActive) return r.data;
+            const saved = new Set(r.data.map((chat) => chat.id));
+            return [...current, ...r.data.filter((chat) => !current.some((item) => item.id === chat.id))]
+              .filter((chat) => saved.has(chat.id) || chat.id !== initialWorkspaceId || chat.messages?.length);
           });
-        } else {
-          // Attempt to register initial chat on server
-          try {
-            const cr = await API.post(
-              "/create-chat",
-              { user_email: email, title: "New Workspace" },
-              { timeout: 8000 }
-            );
-            if (cr.data?.chat_id) {
-              const nc = { id: cr.data.chat_id, title: "New Workspace", messages: [] };
-              setChats([nc]);
-              setActiveChatId(nc.id);
-            }
-          } catch {
-            // Keep default local workspace
-          }
+          setActiveChatId((prev) => preserveActive || r.data.some((c) => c.id === prev) ? prev : r.data[0].id);
         }
       } catch (err) {
         console.warn("[Chats] Background load notice:", err?.message);
@@ -179,31 +167,26 @@ export default function Home() {
     [fetchUsage]
   );
 
-  const createNewChat = async () => {
-    const fallbackId = `workspace-${Date.now()}`;
+  const createNewChat = () => {
+    // The first canonical stream creates the saved chat. Do not race the composer
+    // by replacing a local ID with a separate /create-chat request.
+    workspaceTouched.current = true;
+    const fallbackId = `workspace-${globalThis.crypto.randomUUID()}`;
     const localNewChat = { id: fallbackId, title: "New Workspace", messages: [] };
     setChats((p) => [localNewChat, ...p]);
     setActiveChatId(fallbackId);
     setCurrentPage("chat");
     if (window.innerWidth < 1024) setIsSidebarOpen(false);
+  };
 
-    if (user?.email) {
-      try {
-        const r = await API.post(
-          "/create-chat",
-          { user_email: user.email, title: "New Workspace" },
-          { timeout: 10000 }
-        );
-        if (r.data?.chat_id) {
-          setChats((p) =>
-            p.map((c) => (c.id === fallbackId ? { ...c, id: r.data.chat_id } : c))
-          );
-          setActiveChatId(r.data.chat_id);
-        }
-      } catch (e) {
-        console.warn("[Chat] createNewChat server sync notice:", e?.message);
-      }
-    }
+  const adoptSavedChat = (previousId, savedId) => {
+    setChats((previous) => {
+      const local = previous.find((chat) => chat.id === previousId);
+      if (!local) return previous;
+      return previous.filter((chat) => chat.id !== savedId)
+        .map((chat) => chat.id === previousId ? { ...chat, id: savedId } : chat);
+    });
+    setActiveChatId((id) => id === previousId ? savedId : id);
   };
 
   // Firebase Auth State Observer
@@ -259,6 +242,7 @@ export default function Home() {
         stopKeepAlive();
         setUser(null);
         setProfile(null);
+        workspaceTouched.current = false;
         setChats([{ id: initialWorkspaceId, title: "New Workspace", messages: [] }]);
         setActiveChatId(initialWorkspaceId);
         setAuthLoading(false);
@@ -463,6 +447,9 @@ export default function Home() {
             setChats={setChats}
             activeChat={activeChat}
             activeChatId={activeChatId}
+            onSavedChat={adoptSavedChat}
+            onStartNewChat={createNewChat}
+            onSendStart={() => { workspaceTouched.current = true; }}
             user={user}
             usage={usage}
             fetchUsage={() => fetchUsage(user?.email)}

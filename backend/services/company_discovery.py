@@ -7,8 +7,9 @@ from html.parser import HTMLParser
 import re
 import time
 from collections import deque
+from datetime import date, datetime, timedelta, timezone
 from typing import NamedTuple, Optional
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -16,6 +17,7 @@ from services.contact_enrichment import (
     approved_evidence_urls, domain_mx_status, employer_contact_pages, employer_domain,
     enrich_official_postings, matching_contact, provider_leads, valid_application_email,
 )
+from services.job_preferences import IST, extract_opening_eligibility
 from services.job_research import find_skills, opening_fields, published_compensation
 from services.official_career_sources import EXTRA_CAREER_PAGES, fetch_official_careers
 
@@ -171,6 +173,73 @@ def _safe_url(value):
     return value if url.scheme == "https" and url.hostname and url.username is None and url.password is None else ""
 
 
+def _trusted_board_url(board: Board, value) -> str:
+    """Display a feed's own listing URLs; a shared ATS host alone isn't employer provenance."""
+    safe = _safe_url(value)
+    if not safe:
+        return ""
+    parsed = urlsplit(safe)
+    host = parsed.hostname
+    expected = employer_domain(board.company) or _COMPANY_DOMAINS.get(board.company)
+    if (parsed.netloc.casefold() != host or any(char.isspace() for char in safe)
+            or "\\" in safe):
+        return ""
+    if expected and (host == expected or host.endswith("." + expected)):
+        return safe
+    allowed_hosts = ({"boards.greenhouse.io", "job-boards.greenhouse.io"}
+                     if board.provider == "Greenhouse" else {"jobs.lever.co"})
+    if host in allowed_hosts and parsed.path.split("/")[1:2] == [board.slug]:
+        return safe
+    return ""
+
+
+_IGNORED_ATTRIBUTION = frozenset({"gh_src", "gclid", "fbclid", "lever-source", "lever-origin"})
+
+
+def _canonical_listing_url(value: str) -> str:
+    # Preserve requisition IDs, unknown query parameters, and anchor-based listings.
+    try:
+        parts = urlsplit(value)
+        host = (parts.hostname or "").casefold()
+        if host in ("boards.greenhouse.io", "job-boards.greenhouse.io"):
+            host = "job-boards.greenhouse.io"
+        kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True, max_num_fields=50)
+                if not (k.casefold().startswith("utm_") or k.casefold() in _IGNORED_ATTRIBUTION)]
+        query = urlencode(kept)
+    except ValueError:
+        return value
+    return urlunsplit((parts.scheme.casefold(), host, parts.path.rstrip("/") or "/", query, parts.fragment))
+
+
+_FEE_REQUEST = re.compile(
+    r"\b(?:applicants? must |candidates? must |please |required to )"
+    r"(?:pay|submit|transfer|deposit)\b.{0,80}\b(?:application|processing|registration|recruitment|interview) fee\b"
+    r"|\b(?:application|registration|recruitment|interview) fee (?:of|is required)\b", re.I)
+_NEGATED_RISK = re.compile(r"\b(?:never|don.t|do not|does not|not required|no|scam|fraud)\b", re.I)
+_SENSITIVE_REQUEST = re.compile(
+    r"\b(?:email|send|share|submit|upload)\b.{0,70}\b(?:aadhaar|passport scan|bank account details)\b"
+    r".{0,50}\b(?:to apply|with your application|before (?:the )?interview)\b", re.I)
+
+
+def _listing_risk_flags(row: dict) -> list[dict]:
+    excerpt = row.get("skillsText")
+    if not isinstance(excerpt, str) or not excerpt.strip():
+        return []
+    parser = _JobText()
+    try:
+        parser.feed(html.unescape(excerpt[:5000]))
+    except (ValueError, AssertionError):
+        return []
+    flags = {}
+    for line in "".join(parser.parts).splitlines():
+        if _NEGATED_RISK.search(line):
+            continue
+        if _FEE_REQUEST.search(line):
+            flags["application_fee_requested"] = "The job description appears to request an application fee. Verify the requirement with the employer before paying."
+        if _SENSITIVE_REQUEST.search(line):
+            flags["early_sensitive_document_request"] = "The job description appears to request sensitive information early. Verify the requirement before sharing anything."
+    return [{"code": code, "message": msg, "sourceUrl": row["url"]} for code, msg in flags.items()]
+
 async def _official_html(client: httpx.AsyncClient, url: str) -> str:
     async with client.stream("GET", url) as response:
         response.raise_for_status()
@@ -275,7 +344,7 @@ async def _board_postings(client: httpx.AsyncClient, board: Board) -> list[dict]
             title = row.get("title")
             loc = row.get("location") or {}
             location = loc.get("name", "") if isinstance(loc, dict) else ""
-            url = _safe_url(row.get("absolute_url"))
+            url = _trusted_board_url(board, row.get("absolute_url"))
             description = row.get("content")
         else:
             cat = row.get("categories") or {}
@@ -285,7 +354,7 @@ async def _board_postings(client: httpx.AsyncClient, board: Board) -> list[dict]
             label = cat.get("location") or ""
             extra = cat.get("allLocations")
             location = " · ".join(str(x) for x in [label, *(extra if isinstance(extra, list) else [])] if x)
-            url = _safe_url(row.get("hostedUrl"))
+            url = _trusted_board_url(board, row.get("hostedUrl"))
             lists = row.get("lists")
             description = "\n".join(str(item or "") for item in (
                 row.get("description"), row.get("additional"),
@@ -343,12 +412,13 @@ async def _public_postings() -> tuple[list[dict], int]:
             _cache = (now + 60, [], 0)
             return [], 0
         rows = []
+        checked_at = datetime.now(timezone.utc).isoformat()
         completed = 0
         for outcome in outcomes:
             if isinstance(outcome, BaseException):
                 log.info("Public employer board temporarily unavailable (%s)", type(outcome).__name__)
             else:
-                rows.extend(outcome)
+                rows.extend({**row, "listingCheckedAt": checked_at} for row in outcome)
                 completed += 1
         # Recheck partial failures sooner and never present stale ads as current.
         _cache = (now + (_CACHE_TTL if completed == len(BOARDS) else 60), rows, completed)
@@ -384,7 +454,7 @@ def _company_key(company: str) -> str:
 def _listing_key(row: dict) -> tuple[str, str, str]:
     # Some employers use a single job-board URL for several distinct roles.
     # The same opening in multiple cities is still one listing.
-    return (_company_key(row["name"]), " ".join(row["title"].casefold().split()), row["url"])
+    return (_company_key(row["name"]), " ".join(row["title"].casefold().split()), _canonical_listing_url(row["url"]))
 
 
 def _matches_campaign(row: dict, role: str, locations: list[str], goal: str) -> bool:
@@ -393,9 +463,53 @@ def _matches_campaign(row: dict, role: str, locations: list[str], goal: str) -> 
             and any(_matches_city(row["location"], city) for city in locations))
 
 
+_PAID_STIPEND = re.compile(r"\b(?:paid (?:internship|stipend)|stipend (?:will be|is) (?:paid|provided|offered)|includes? a stipend)\b", re.I)
+_UNPAID_STIPEND = re.compile(r"\b(?:unpaid (?:internship|position|role)|no (?:monthly )?stipend)\b", re.I)
+_STIPEND_CONFLICT = re.compile(r"\b(?:unpaid|not paid|not provided|no stipend)\b", re.I)
+
+
+def _stipend_status(job: dict) -> str | None:
+    excerpt = str(job.get("skillsText") or "")[:5000]
+    comp = str(job.get("compensation") or "")
+    positive = _PAID_STIPEND.search(excerpt) or (
+        "stipend" in comp.casefold() and re.search(r"[₹$€£]|\b(?:inr|rs\.?|paid|lpa)\b", comp, re.I)
+        and not _STIPEND_CONFLICT.search(comp)
+    )
+    negative = _UNPAID_STIPEND.search(excerpt)
+    if positive and not negative and not _STIPEND_CONFLICT.search(excerpt):
+        return "paid"
+    if negative and not positive:
+        return "unpaid"
+    return None
+
+
+def _passes_evidence_filters(row, *, work_mode, fresher_only, graduation_year, max_internship_weeks, paid_only, deadline_within_days, today):
+    reqs = {entry["kind"]: entry["value"] for entry in row.get("eligibility_requirements", [])}
+    duration = row.get("internship_duration") or {}
+    # Month-denominated evidence is conservatively rounded up using 31 days/month.
+    weeks = (duration.get("value", 0) * 31 + 6) // 7 if duration.get("unit") == "month" else duration.get("value")
+    if deadline_within_days is not None:
+        try:
+            deadline = date.fromisoformat(row.get("application_deadline") or "")
+        except ValueError:
+            return False
+        if not today <= deadline <= today + timedelta(days=deadline_within_days):
+            return False
+    return (
+        (not work_mode or row.get("work_mode") == work_mode)
+        and (not fresher_only or reqs.get("freshers_eligible") is True)
+        and (graduation_year is None or graduation_year in reqs.get("graduation_year", []))
+        and (max_internship_weeks is None or (weeks is not None and weeks <= max_internship_weeks))
+        and (not paid_only or row.get("stipend_status") == "paid")
+    )
+
+
 async def search_companies(
     role: str, locations: list[str], goal: str = "Internship",
     limit: int = 60, *, include_trackers: bool = False, include_provider_leads: bool = False,
+    work_mode: str | None = None, fresher_only: bool = False, graduation_year: int | None = None,
+    max_internship_weeks: int | None = None, paid_only: bool = False,
+    deadline_within_days: int | None = None,
 ) -> dict:
     if include_trackers:
         (postings, boards_checked), (tracker_leads, trackers_checked) = await asyncio.gather(
@@ -407,6 +521,7 @@ async def search_companies(
     postings = await enrich_official_postings([job for job in postings if _matches_campaign(job, role, locations, goal)])
     max_results = max(1, min(limit, 60))
     companies, seen = [], set()
+    today = datetime.now(IST).date()
     # Prefer a current email result for the same listing, not other roles at the employer.
     stages = ([job for job in postings if job.get("contact")],
               [job for job in postings if not job.get("contact")], tracker_leads)
@@ -425,15 +540,29 @@ async def search_companies(
                     key = _listing_key(job)
                     if key in seen:
                         continue
-                    seen.add(key)
                     row = {
                         "name": job["name"], "title": job["title"], "location": city, "url": job["url"],
                         "snippet": f"{job['title']} · {job['location']}", "source": job["source"],
                         "provenanceUrl": job["url"], "contacts": [job["contact"]] if tier == 0 else [],
                     }
                     if tier == 2:
-                        row.update(trackerUrl=job["trackerUrl"], availability="check_on_company_site")
+                        row.update(trackerUrl=job["trackerUrl"], availability="check_on_company_site",
+                                   listingStatus="unverified", contactStatus="unverified")
                     else:
+                        row.update(listingStatus="listed",
+                                   listingCheckedAt=job.get("listingCheckedAt"),
+                                   contactStatus="published" if row["contacts"] else
+                                       ("unverified" if job.get("publishedContact") else "not_published"))
+                        if row["contacts"]:
+                            contact = row["contacts"][0]
+                            row["contactEvidence"] = {"kind": "employer_published",
+                                                      "sourceUrl": contact["source"],
+                                                      "mailDomainStatus": contact.get("mailDomainStatus")}
+                        if risks := _listing_risk_flags(job):
+                            row["riskFlags"] = risks
+                        row.update(extract_opening_eligibility(job.get("skillsText") or ""))
+                        if goal == "Internship":
+                            row["stipend_status"] = _stipend_status(job)
                         skills = find_skills(job.get("skillsText") or "")
                         if skills:
                             row["listingSkills"] = skills
@@ -447,6 +576,13 @@ async def search_companies(
                     # not complete. This is never a send-capable contact field.
                     if tier != 2 and job.get("publishedContact") and not row["contacts"]:
                         row["published_email_source"] = job["publishedContact"]["source"]
+                    if not _passes_evidence_filters(
+                        row, work_mode=work_mode, fresher_only=fresher_only,
+                        graduation_year=graduation_year, max_internship_weeks=max_internship_weeks,
+                        paid_only=paid_only, deadline_within_days=deadline_within_days, today=today,
+                    ):
+                        continue
+                    seen.add(key)
                     companies.append(row)
                     break
                 if len(companies) >= max_results:
@@ -465,6 +601,10 @@ async def search_companies(
     else:
         message = ("Results match this campaign’s role and cities. Email applications require a published employer address. "
                    "Check tracker leads on the company site before applying.")
+    if any((work_mode, fresher_only, graduation_year, max_internship_weeks, paid_only, deadline_within_days)) and (
+        boards_checked or trackers_checked
+    ):
+        message += " Optional filters exclude listings without the required published evidence."
     if 0 < boards_checked < len(BOARDS):
         message += " Some boards did not respond."
     if include_trackers and not trackers_checked:
@@ -472,6 +612,70 @@ async def search_companies(
     return {"configured": True, "source": "employer_boards_and_trackers" if include_trackers else "public_employer_boards",
             "companies": companies, "message": message, "boardsChecked": boards_checked, "trackersChecked": trackers_checked}
 
+
+async def recheck_opening(opening: dict) -> dict:
+    """Recheck a saved opening using only its configured board, never its display URL.
+
+    A missing row in a parsed HTML career page can mean the site's layout changed;
+    only an otherwise successful structured feed can establish non-listing.
+    """
+    listing_url, title = opening["url"], opening["title"]
+    boards = [board for board in BOARDS if _company_key(board.company) == _company_key(opening["name"])]
+    status = "unverified"
+    contact_status = "unverified"
+    contact_source = None
+    if boards:
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(8, connect=4), follow_redirects=False,
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            ) as client:
+                async def check_board(board):
+                    async with asyncio.timeout(8):
+                        return await _board_postings(client, board)
+
+                outcomes = await asyncio.gather(*(check_board(board) for board in boards), return_exceptions=True)
+                candidates = []
+                for board, outcome in zip(boards, outcomes):
+                    if isinstance(outcome, BaseException):
+                        continue
+                    for row in outcome:
+                        if not row.get("trackerUrl") and _listing_key(row) == (
+                            _company_key(board.company), " ".join(title.casefold().split()),
+                            _canonical_listing_url(listing_url),
+                        ):
+                            candidates.append(row)
+                if candidates:
+                    status = "listed"
+                    published = [row["contact"] for row in candidates if row.get("contact")]
+                    matched_source = (opening.get("contactEvidence") or {}).get("sourceUrl")
+                    if not matched_source and len(opening.get("contacts") or []) == 1:
+                        matched_source = opening["contacts"][0].get("source")
+                    if not published and matched_source in approved_evidence_urls(boards[0].company):
+                        evidence = await employer_contact_pages(client, boards[0].company, source=matched_source)
+                        if matched := matching_contact(evidence, title):
+                            published.append(matched)
+                    if not published:
+                        contact_status = "unverified" if matched_source else "not_published"
+                    else:
+                        domain = employer_domain(boards[0].company)
+                        valid = [row for row in published if valid_application_email(row.get("email"), domain)]
+                        previous = {row.get("email") for row in opening.get("contacts", [])}
+                        current = {row["email"] for row in valid}
+                        if len(current) == 1 and (not previous or previous == current):
+                            if await domain_mx_status(domain, fresh=True) == "mx_present":
+                                contact_status, contact_source = "published", valid[0]["source"]
+                elif any(isinstance(outcome, BaseException) for outcome in outcomes):
+                    status = "source_unavailable"
+                elif not opening.get("trackerUrl") and all(
+                    board.provider in {"Greenhouse", "Lever"} for board in boards
+                ):
+                    status = "not_listed"
+        except (httpx.HTTPError, TimeoutError, ImportError, OSError, LookupError, ValueError):
+            status = "source_unavailable"
+    return {"status": status, "checkedAt": datetime.now(timezone.utc).isoformat(),
+            "sourceUrl": opening.get("provenanceUrl") or listing_url,
+            "contactStatus": contact_status, "contactSourceUrl": contact_source}
 
 async def lookup_company(name: str, url: Optional[str] = None) -> dict:
     return {"name": name, "url": _safe_url(url), "verified": False, "contacts": []}

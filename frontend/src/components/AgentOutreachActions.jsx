@@ -3,13 +3,23 @@ import AgentActionText from "./AgentActionText";
 export default function AgentOutreachActions({
   headingRef, busy, selectionCount, readyCount, prepareProgress, previewPending, readiness, error,
   batchReview, onPrepare, onReview, onOpenReview, needsResumeAction, resumeActionLabel, onResume,
-  onCheckDelivery, deliveryChecking, onSelectDrafts,
+  onCheckDelivery, deliveryChecking, onSelectDrafts, readyChecks,
 }) {
   return (
     <section aria-labelledby="email-application-steps" className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
       <h4 id="email-application-steps" ref={headingRef} tabIndex={-1} className="font-semibold">Send email applications</h4>
       <p className="text-xs">Select listings below, prepare drafts, then review and approve the exact emails. Only “Approve &amp; send” or “Approve &amp; queue” in the exact preview can send.</p>
       <p className="text-xs" role="status">{selectionCount} selected listings · {readyCount} drafts ready for review</p>
+      {readyChecks?.length > 0 && (
+        <details className="rounded-lg border border-[var(--border)] p-2 text-xs">
+          <summary className="cursor-pointer font-semibold">Check application readiness</summary>
+          <dl className="mt-2 space-y-1">
+            {readyChecks.map(([label, detail]) => <div key={label}>
+              <dt className="inline font-semibold">{label}: </dt><dd className="inline">{detail}</dd>
+            </div>)}
+          </dl>
+        </details>
+      )}
       {selectionCount > 0 && needsResumeAction && (
         <div className="space-y-1 rounded-lg border border-[var(--border)] p-2">
           <p className="text-sm">Simha needs the original résumé file before it can send applications. Your selections will stay checked.</p>
