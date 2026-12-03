@@ -87,6 +87,16 @@ export default function LegalPages({ initialTab = "terms", onBack }) {
               <p className="mb-3">
                 Multi-tenant data isolation is enforced at the database query level. No user can access or view another user's documents, chats, or transaction logs.
               </p>
+              <h2 className="text-sm font-bold text-[var(--text)] mt-4 mb-2">4. Optional Google Workspace access</h2>
+              <p className="mb-3">
+                Workspace access is separate from signing in to Simha. When you connect Google Workspace, Simha uses your account identity to identify the connected mailbox. Gmail access is send-only: Simha sends the approved messages and attachments from that account and does not read your Gmail inbox. Calendar access is used to create events you confirm, including any guest details you enter.
+              </p>
+              <p className="mb-3">
+                Connection credentials are stored encrypted while connected. Use Disconnect Google in Agent Mode or Settings to remove them and request revocation. This does not remove messages or events already delivered to Google or their recipients. Simha stores the information needed to show and manage your approved drafts, queue status and event results in your account.
+              </p>
+              <p className="mb-3">
+                Simha uses Google Workspace data to provide these user-facing features, not for advertising, sale, or training general AI models. A résumé excerpt may go to our drafting provider when you ask Simha to draft a message; Simha does not send your Gmail or Calendar credentials or inbox contents to that provider. See the <a className="underline" href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a> for Google’s Limited Use requirements.
+              </p>
             </div>
           )}
 

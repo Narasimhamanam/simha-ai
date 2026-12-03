@@ -81,7 +81,7 @@ async def lifespan(app: FastAPI):
     tasks = []
     if scheduled_email_enabled():
         tasks.append(asyncio.create_task(_queue_worker_loop(stop_event)))
-    if delivery_enabled() and os.getenv("AGENT_OUTREACH_WORKER_MODE", "inprocess") == "inprocess":
+    if delivery_enabled() and worker_mode() == "inprocess":
         tasks.append(asyncio.create_task(run_outreach_worker(stop_event)))
     try:
         yield
@@ -117,7 +117,7 @@ app.add_middleware(
 from routes.razorpay_billing import router as razorpay_router
 from routes.agent_mode import agent_user, router as agent_router, scheduled_email_enabled
 from routes.agent_applications import router as agent_applications_router
-from routes.agent_batches import delivery_enabled, router as agent_batches_router
+from routes.agent_batches import delivery_enabled, router as agent_batches_router, worker_mode
 from routes.agent_campaign_admin import router as agent_campaign_admin_router
 from outreach_worker_main import run_outreach_worker
 app.include_router(agent_router)

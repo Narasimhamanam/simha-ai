@@ -33,6 +33,27 @@ def delivery_enabled() -> bool:
     return os.getenv("AGENT_OUTREACH_WORKER_ENABLED", "").strip().lower() in {"true", "1", "yes"}
 
 
+def worker_mode() -> str:
+    return os.getenv("AGENT_OUTREACH_WORKER_MODE", "inprocess").strip().lower()
+
+
+async def delivery_readiness(db) -> dict:
+    """A paused or absent dispatch process must not accept approvals."""
+    unavailable = {"deliveryAvailable": False}
+    if not delivery_enabled():
+        return {**unavailable, "deliveryReason": "Email delivery is paused on the server. Drafts can be reviewed but cannot be queued."}
+    mode = worker_mode()
+    if mode == "inprocess":
+        return {"deliveryAvailable": True, "deliveryReason": ""}
+    if mode == "standalone":
+        heartbeat = await db.agent_outreach_runtime.find_one({"_id": "standalone"}, {"seenAt": 1})
+        seen_at = (heartbeat or {}).get("seenAt")
+        if isinstance(seen_at, datetime) and _aware(seen_at) > datetime.now(timezone.utc) - timedelta(minutes=6):
+            return {"deliveryAvailable": True, "deliveryReason": ""}
+        return {**unavailable, "deliveryReason": "The separate email delivery worker is not reachable. Drafts remain saved; try again when it is back."}
+    return {**unavailable, "deliveryReason": "The email delivery worker is not correctly configured. Drafts remain saved."}
+
+
 class ApproveBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     previewHash: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -70,12 +91,13 @@ def _hash(batch: dict) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-async def _capacity(uid: str) -> dict:
-    from services.send_queue import get_daily_cap_status, get_hourly_remaining
+async def batch_capacity(uid: str, *, daily: dict | None = None) -> dict:
+    from services.send_queue import MAX_SENDS_PER_HOUR, get_daily_cap_status, get_hourly_remaining
 
-    daily = await get_daily_cap_status(uid)
+    daily = daily if daily is not None else await get_daily_cap_status(uid)
     hourly = await get_hourly_remaining(uid)
-    return {"remaining": min(hourly, daily["remaining"]), "hourlyRemaining": hourly, "dailyRemaining": daily["remaining"]}
+    return {"remaining": min(hourly, daily["remaining"]), "hourlyRemaining": hourly,
+            "dailyRemaining": daily["remaining"], "hourlyLimit": MAX_SENDS_PER_HOUR, "dailyLimit": daily["limit"]}
 
 
 async def _assert_sender_and_resume(uid: str, sender: str, version: str) -> dict:
@@ -139,7 +161,7 @@ async def preview_batch(campaign: str, data: BatchSendInput, user=Depends(agent_
                or type(item.get("matchScore")) is not int
                or item["matchScore"] < floor for item in snapshots):
             raise HTTPException(422, "Paced outreach requires a verified email and published skill match at or above the campaign minimum. Remove ineligible drafts.")
-    capacity = await _capacity(uid)
+    capacity = await batch_capacity(uid)
     send_now = snapshots[:capacity["remaining"]]
     # Truncate to MongoDB's datetime precision before computing a hash that must survive a roundtrip.
     now = datetime.now(timezone.utc)
@@ -162,7 +184,7 @@ async def preview_batch(campaign: str, data: BatchSendInput, user=Depends(agent_
         # Do not leave a snapshot written concurrently after résumé cleanup.
         await db.agent_outreach_batches.delete_one({"_id": row["_id"], "userId": uid, "status": "previewed"})
         raise
-    return _present(row)
+    return {**_present(row), **(await delivery_readiness(db))}
 
 
 @router.post("/batches/{batch_id}/approve", status_code=202)
@@ -177,17 +199,19 @@ async def approve_batch(batch_id: str, data: ApproveBatch, user=Depends(agent_us
         raise HTTPException(409, "This preview changed. Review the batch again.")
     if row["status"] in ("approved", "running", "recovering", "completed", "partial", "blocked", "interrupted"):
         return _present(row)  # a retry observes the same approval, it never creates another set of deliveries
-    if not delivery_enabled():
-        raise HTTPException(503, "Batch delivery is paused. Drafts and website applications are still available.")
+    delivery = await delivery_readiness(db)
+    if not delivery["deliveryAvailable"]:
+        raise HTTPException(503, delivery["deliveryReason"])
     now = datetime.now(timezone.utc)
     if (row["status"] != "previewed" or _aware(row["expiresAt"]) <= now
             or not secrets.compare_digest(_hash(row), data.previewHash)):
         raise HTTPException(409, "Preview expired or changed. Review the batch again.")
     if not row.get("items"):
-        raise HTTPException(429, "No email capacity is left. These drafts have not been queued.")
-    capacity = await _capacity(uid)
+        capacity = await batch_capacity(uid)
+        raise HTTPException(429, f"No capacity was available in this preview. Remaining now: {capacity['hourlyRemaining']} this hour, {capacity['dailyRemaining']} today. Open a new preview when capacity returns. Nothing was queued.")
+    capacity = await batch_capacity(uid)
     if capacity["remaining"] < len(row["items"]):
-        raise HTTPException(409, "Available sending capacity changed. Review a new preview.")
+        raise HTTPException(409, f"Sending capacity changed. Remaining: {capacity['hourlyRemaining']} this hour, {capacity['dailyRemaining']} today. Review a new preview.")
     await _assert_sender_and_resume(uid, row["senderEmail"], row["resumeVersion"])
     campaign_version = int(row.get("campaignRevision") or 0)
     for item in row["items"]:
@@ -227,10 +251,11 @@ async def batch_history(campaign: str, user=Depends(agent_user)):
 
 @router.get("/batches/{batch_id}")
 async def batch_status(batch_id: str, user=Depends(agent_user)):
-    row = await _get_db().agent_outreach_batches.find_one({"_id": batch_id, "userId": user["uid"]})
+    db = _get_db()
+    row = await db.agent_outreach_batches.find_one({"_id": batch_id, "userId": user["uid"]})
     if not row:
         raise HTTPException(404, "Batch not found.")
-    return _present(row)
+    return {**_present(row), **(await delivery_readiness(db))}
 
 
 @router.post("/batches/{batch_id}/cancel")

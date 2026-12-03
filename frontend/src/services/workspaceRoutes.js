@@ -14,6 +14,12 @@ export const PAGE_PATHS = Object.freeze({
 });
 
 const PATH_TO_PAGE = new Map(Object.entries(PAGE_PATHS).map(([page, path]) => [path, page]));
+PATH_TO_PAGE.set("/privacy", "legal");
+PATH_TO_PAGE.set("/terms", "legal");
+
+export function resolveLegalTab(pathname = "") {
+  return pathname.replace(/\/+$/, "") === "/privacy" ? "privacy" : "terms";
+}
 
 export function resolvePageFromLocation({ pathname, search }) {
   const path = pathname.replace(/\/+$/, "") || "/";

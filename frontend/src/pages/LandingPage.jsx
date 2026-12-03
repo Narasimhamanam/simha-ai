@@ -389,8 +389,8 @@ export default function LandingPage({ onStartFree, onGetPass, onOpenLegal }) {
           <SimhaLogo size="xs" showWordmark={true} showTagline={false} />
 
           <div className="flex items-center gap-6 text-[11px]">
-            <button onClick={() => onOpenLegal("terms")} className="hover:text-[var(--text)] transition">Terms of Service</button>
-            <button onClick={() => onOpenLegal("privacy")} className="hover:text-[var(--text)] transition">Privacy Policy</button>
+            <a href="/terms" className="hover:text-[var(--text)] transition">Terms of Service</a>
+            <a href="/privacy" className="hover:text-[var(--text)] transition">Privacy Policy</a>
             <button onClick={() => onOpenLegal("refund")} className="hover:text-[var(--text)] transition">Refund Policy</button>
             <button onClick={() => onOpenLegal("disclaimer")} className="hover:text-[var(--text)] transition">AI Disclaimer</button>
           </div>
