@@ -465,7 +465,7 @@ export default function ChatArea({
 
                 return (
                   <div key={idx} className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
-                    <div className={`relative max-w-[88%] sm:max-w-[82%] ${isUser ? "" : "pl-4"}`}>
+                    <div className={`relative min-w-0 ${isUser ? "max-w-[88%] sm:max-w-[82%]" : "w-full"}`}>
                       
                       {!isUser && <div className="agent-hairline" />}
 
