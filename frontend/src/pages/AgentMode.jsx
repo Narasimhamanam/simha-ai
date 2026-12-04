@@ -72,6 +72,7 @@ const EMPTY_CALENDAR = {
 };
 
 export default function AgentMode({ navigate, onReauth }) {
+  const [chosenStep, setChosenStep] = useState(null);
   const [access, setAccess] = useState("loading");
   const [consented, setConsented] = useState(false);
   const [resumeMeta, setResumeMeta] = useState(null);
@@ -691,6 +692,8 @@ export default function AgentMode({ navigate, onReauth }) {
   }, [selected, pollingBatchId, busy, applySavedBatch, refreshAfterBatch]);
 
   function focusWorkflow(ref) {
+    if ([resumeUploadButtonRef, campaignFormRef, campaignModeRef].includes(ref)) setChosenStep("Set up");
+    if ([outreachHeadingRef, selectDraftsRef, exactReviewRef].includes(ref)) setChosenStep("Review drafts");
     requestAnimationFrame(() => {
       ref.current?.focus({ preventScroll: true });
       ref.current?.scrollIntoView({ block: "center" });
@@ -1121,6 +1124,8 @@ export default function AgentMode({ navigate, onReauth }) {
   const { email: emailListings, website: websiteListings } = splitDiscoveryResults(discovery?.companies);
   const sendableDrafts = drafts.filter((draft) => draft.publishedApplication &&
     draft.resumeVersion === resumeMeta?.attachmentVersion && ["Drafted", "Approved"].includes(draft.status));
+  const steps = ["Set up", "Discover jobs", "Review drafts", "Track applications"];
+  const step = chosenStep || (persistedBatch && persistedBatch.status !== "preview" || queue.length ? steps[3] : drafts.length || batchReview ? steps[2] : activeCampaign && resumeMeta?.attachmentVersion && gmailUsable ? steps[1] : steps[0]);
   const pacedCampaign = activeCampaign?.outreach_mode === "auto_send";
   const needsPacedPdf = pacedCampaign && resumeMeta?.format?.toLowerCase() !== "pdf";
   const isCurrentlyEligible = (draft) => isDraftEligibleForBatch(draft, activeCampaign)
@@ -1263,6 +1268,12 @@ export default function AgentMode({ navigate, onReauth }) {
               </section>
             ) : (
               <>
+                <nav aria-label="Job workspace sections" className="workflow-nav">
+                  {steps.map((name, index) => <button key={name} type="button" aria-current={name === step ? "step" : undefined}
+                    disabled={busy || (!activeCampaign && (index === 1 || index === 2))}
+                    onClick={() => setChosenStep(name)}>{name}</button>)}
+                </nav>
+                {step === "Set up" && <>
                 {/* 1. Connections & Résumé */}
                 <section className="grid gap-4 md:grid-cols-2">
                   <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
@@ -1305,14 +1316,10 @@ export default function AgentMode({ navigate, onReauth }) {
                     </p>
                   </GoogleConnectionPanel>
                 </section>
+                </>}
 
-                <nav aria-label="Job workspace sections" className="flex flex-wrap gap-3 text-sm">
-                  <a className="underline" href="#job-preferences">Job searches</a>
-                  <a className="underline" href="#job-campaigns">Campaigns</a>
-                  <a className="underline" href="#job-application-tracker">Application tracker</a>
-                  <a className="underline" href="#job-resume-tools">Résumé tools</a>
-                  <a className="underline" href="#job-interviews">Interview calendar</a>
-                </nav>
+
+                {step === "Set up" && <>
                 <div id="job-preferences" className="scroll-mt-4"><AgentJobPreferences onUseSearch={useSavedSearch} /></div>
 
                 {/* 2. Campaign Creation */}
@@ -1394,6 +1401,7 @@ export default function AgentMode({ navigate, onReauth }) {
                           disabled={busy} aria-pressed={selected === item._id} onClick={() => selectCampaign(item._id)}>
                           {item.role} ({item.goal})
                         </button>
+                        <details><summary className="cursor-pointer">Campaign</summary>
                         <button type="button" className="btn-ghost" disabled={busy}
                           aria-label={`Edit campaign: ${item.role}`} onClick={() => startEditCampaign(item)}>Edit</button>
                         <button type="button" className="btn-ghost text-red-400" disabled={busy}
@@ -1406,7 +1414,7 @@ export default function AgentMode({ navigate, onReauth }) {
                           aria-label={`${item.deliveryPaused ? "Resume" : "Pause"} email delivery for ${item.role}`}
                           onClick={() => requestCampaignDeliveryChange(item)}>
                           {item.deliveryPaused ? "Resume delivery" : "Pause delivery"}
-                        </button>
+                        </button></details>
                       </div>
                     ))}
                   </div>
@@ -1455,10 +1463,14 @@ export default function AgentMode({ navigate, onReauth }) {
                     </section>
                   )}
                 </section>
+                </>}
 
+                {step === "Set up" && activeCampaign && <button className="btn-primary" onClick={() => setChosenStep("Discover jobs")}>Discover jobs</button>}
+                {step === "Review drafts" && !drafts.length && <p role="status">Prepare drafts from selected job listings first.</p>}
                 {/* 3. Company Discovery & Draft Composer */}
                 {selected && activeCampaign && (
                   <section className="rounded-2xl border border-[var(--border)] p-4 space-y-5">
+                {step === "Discover jobs" && <>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-lg font-semibold">
                         Company discovery &amp; drafts · {activeCampaign.role}
@@ -1523,7 +1535,9 @@ export default function AgentMode({ navigate, onReauth }) {
                         {discovery.searchDetails.resumeSkillsUsed > 0 && " · Compared against skills from your résumé"}
                       </p>
                     )}
-                    {renderOutreachActions()}
+                </>}
+                    {step === "Review drafts" && renderOutreachActions()}
+                {step === "Discover jobs" && <>
                     <section aria-label="Email applications" className="space-y-2">
                       <h4 className="font-semibold">Email applications</h4>
                       <p className="text-xs text-[var(--muted)]">
@@ -1569,7 +1583,9 @@ export default function AgentMode({ navigate, onReauth }) {
                         </button>
                       )
                     )}
+                </>}
 
+                {step === "Review drafts" && <>
                     {sendableDrafts.length > 0 && (
                       <section className="space-y-2 rounded-xl border border-[var(--border)] p-4" aria-label="Résumé outreach batch">
                         <h4 className="font-semibold" ref={selectDraftsRef} tabIndex={-1}>Select drafts for batch review</h4>
@@ -1629,7 +1645,9 @@ export default function AgentMode({ navigate, onReauth }) {
                         <button type="button" className="btn-ghost" disabled={busy} onClick={handleCheckBatchStatus}>Check saved batches</button>
                       </div>
                     )}
+                </>}
 
+                {step === "Discover jobs" && <>
                     {(discovery || websiteApplications.length > 0 || applicationsLoadError) && (
                       <section aria-label="Apply on company site" className="space-y-3">
                         <h4 ref={websiteHeadingRef} tabIndex={-1} className="font-semibold">Apply on company site</h4>
@@ -1693,7 +1711,9 @@ export default function AgentMode({ navigate, onReauth }) {
                         )}
                       </section>
                     )}
+                </>}
 
+                {step === "Review drafts" && <>
                     <details className="space-y-3">
                       <summary className="cursor-pointer font-semibold">Manual draft (optional)</summary>
                     <form className="grid gap-2" onSubmit={draftSubmit}>
@@ -1938,7 +1958,9 @@ export default function AgentMode({ navigate, onReauth }) {
                         </form>
                       ))}
                     </div>
+                </>}
 
+                {step === "Track applications" && <>
                     {/* Sending queue */}
                     <div className="space-y-2 pt-2 border-t border-[var(--border)]">
                       <div className="flex items-center justify-between gap-2">
@@ -1978,11 +2000,13 @@ export default function AgentMode({ navigate, onReauth }) {
                         </div>
                       ))}
                     </div>
+                </>}
                   </section>
                 )}
 
+                {step === "Track applications" && <>
                 {/* 4. Calendar Event Creation with Mandatory Review */}
-                <section id="job-interviews" className="scroll-mt-4 rounded-2xl border border-[var(--border)] p-4 space-y-3">
+                <details><summary>Interview and follow-up tools</summary><section id="job-interviews" className="scroll-mt-4 rounded-2xl border border-[var(--border)] p-4 space-y-3">
                   <h2 className="text-xl font-semibold">Schedule interview / follow-up (Google Calendar)</h2>
                   <AgentInterviewInvite disabled={busy || Boolean(calendarReview)}
                     onPrefill={(timing) => setCalendarForm((prev) => ({ ...prev, title: prev.title || "Interview", ...timing }))} />
@@ -2086,7 +2110,7 @@ export default function AgentMode({ navigate, onReauth }) {
                     activeResumeVersion={resumeMeta?.attachmentVersion ?? null} workspaceBusy={busy}
                     onActiveResumeChanged={applyActivatedResume} />
                 </div>
-                <div id="job-application-tracker" className="scroll-mt-4">
+                </details><div id="job-application-tracker" className="scroll-mt-4">
                   <AgentApplicationTracker campaigns={campaigns} onReviewCampaign={selectCampaign} />
                 </div>
 
@@ -2162,6 +2186,7 @@ export default function AgentMode({ navigate, onReauth }) {
                     </div>
                   </div>
                 </section>
+                </>}
               </>
             )}
           </>
