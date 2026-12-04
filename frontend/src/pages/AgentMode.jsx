@@ -1,3 +1,4 @@
+import { resumeWorkflow, steps } from "../services/workflowSteps";
 import { useCallback, useEffect, useRef, useState } from "react";
 import API from "../services/api";
 import CityMultiSelect from "../components/CityMultiSelect";
@@ -72,6 +73,7 @@ const EMPTY_CALENDAR = {
 };
 
 export default function AgentMode({ navigate, onReauth }) {
+  const [chosenStep, setChosenStep] = useState(null);
   const [access, setAccess] = useState("loading");
   const [consented, setConsented] = useState(false);
   const [resumeMeta, setResumeMeta] = useState(null);
@@ -330,7 +332,7 @@ export default function AgentMode({ navigate, onReauth }) {
       setSelectedDrafts([]);
       if (selectedListings.length) {
         setOutreachError("");
-        focusWorkflow(outreachHeadingRef);
+        focusWorkflow(outreachHeadingRef, "Review drafts");
       }
     }, "Résumé uploaded and text extracted.", "Uploading résumé…");
   }
@@ -377,7 +379,7 @@ export default function AgentMode({ navigate, onReauth }) {
       workMode: filters.workModes?.length === 1 ? filters.workModes[0] : "",
       maxWeeks: "",
     }));
-    focusWorkflow(campaignFormRef);
+    focusWorkflow(campaignFormRef, "Set up");
   }
 
   function startEditCampaign(campaign) {
@@ -387,7 +389,7 @@ export default function AgentMode({ navigate, onReauth }) {
     setCampaignCities(campaign.locations || []);
     setCampaignLocationError("");
     setError("");
-    focusWorkflow(campaignModeRef);
+    focusWorkflow(campaignModeRef, "Set up");
   }
 
   function requestCampaignDeliveryChange(campaign) {
@@ -597,7 +599,7 @@ export default function AgentMode({ navigate, onReauth }) {
       if (errors.length) setOutreachError(errors.join(" · "));
       else if (!readyCount) setOutreachError("None of the prepared drafts are eligible for this batch. Check the published skills match, current résumé, and published recipient on each draft.");
       else if (readyCount < ready.length) setOutreachError(`${readyCount} ready for review. Other drafts had the same recipient or did not meet auto-send requirements.`);
-      focusWorkflow(outreachHeadingRef);
+      focusWorkflow(outreachHeadingRef, "Review drafts");
     }, "", "Preparing drafts…");
   }
 
@@ -690,7 +692,8 @@ export default function AgentMode({ navigate, onReauth }) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [selected, pollingBatchId, busy, applySavedBatch, refreshAfterBatch]);
 
-  function focusWorkflow(ref) {
+  function focusWorkflow(ref, destination) {
+    if (destination) setChosenStep(destination);
     requestAnimationFrame(() => {
       ref.current?.focus({ preventScroll: true });
       ref.current?.scrollIntoView({ block: "center" });
@@ -709,11 +712,11 @@ export default function AgentMode({ navigate, onReauth }) {
         }, { skipRetry: true });
         writeTabValue(campaignPreviewKey(selected), data.id);
         applySavedBatch(data);
-        focusWorkflow(exactReviewRef);
+        focusWorkflow(exactReviewRef, "Review drafts");
       } catch (err) {
         const detail = err?.response?.data?.detail;
         setOutreachError(typeof detail === "string" ? detail : "Could not prepare the exact preview. Your drafts were not sent.");
-        focusWorkflow(outreachHeadingRef);
+        focusWorkflow(outreachHeadingRef, "Review drafts");
       }
     }, "", "Preparing exact preview…");
   }
@@ -1121,6 +1124,9 @@ export default function AgentMode({ navigate, onReauth }) {
   const { email: emailListings, website: websiteListings } = splitDiscoveryResults(discovery?.companies);
   const sendableDrafts = drafts.filter((draft) => draft.publishedApplication &&
     draft.resumeVersion === resumeMeta?.attachmentVersion && ["Drafted", "Approved"].includes(draft.status));
+  const suggestedStep = resumeWorkflow({ selected: activeCampaign, resumeReady: resumeMeta?.attachmentVersion,
+    connected: gmailUsable, queue, drafts, batch: persistedBatch });
+  const step = chosenStep || suggestedStep;
   const pacedCampaign = activeCampaign?.outreach_mode === "auto_send";
   const needsPacedPdf = pacedCampaign && resumeMeta?.format?.toLowerCase() !== "pdf";
   const isCurrentlyEligible = (draft) => isDraftEligibleForBatch(draft, activeCampaign)
@@ -1138,42 +1144,12 @@ export default function AgentMode({ navigate, onReauth }) {
       ? "This campaign is paused. Resume it before reviewing a new batch." : persistedBatch?.deliveryReason || batchDeliveryReason,
     capacity: persistedBatch?.capacity || batchCapacity,
   });
-  const renderOutreachActions = () => (
-    <AgentOutreachActions
-      headingRef={outreachHeadingRef}
-      busy={busy}
-      selectionCount={selectedListings.length}
-      readyCount={reviewedDrafts.length}
-      prepareProgress={prepareProgress}
-      previewPending={pendingAction === "Preparing exact preview…"}
-      campaignPaused={campaignDeliveryPaused}
-      readiness={outreach}
-      error={outreachError}
-      batchReview={batchReview}
-      needsResumeAction={!resumeMeta?.attachmentVersion || needsPacedPdf}
-      resumeActionLabel={resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
-      onResume={() => focusWorkflow(resumeUploadButtonRef)}
-      onPrepare={handlePrepareBatch}
-      onReview={handleBatchPreview}
-      onOpenReview={() => focusWorkflow(exactReviewRef)}
-      onCheckDelivery={deliveryAvailable === false && !campaignDeliveryPaused ? handleCheckBatchStatus : undefined}
-      deliveryChecking={pendingAction === "Checking email delivery…"}
-      readyChecks={[
-        ["Gmail", gmailUsable && gmailEmail ? "Ready" : "Connect Google with Gmail permission"],
-        ["Résumé", !resumeMeta?.attachmentVersion ? "Upload the original attachment" : needsPacedPdf ? "Replace with a PDF for auto-send" : "Attachment available"],
-        ["Recipients", reviewedDrafts.length ? `${reviewedDrafts.length} selected for review` : "Select eligible drafts with verified application addresses"],
-        ["Daily allowance", `${Math.max(0, dailyCap.limit - dailyCap.used)} remaining`],
-        ["Queue", deliveryAvailable === true ? "Ready now" : deliveryAvailable === false ? "Paused or unavailable. Check delivery again." : "Not confirmed"],
-      ]}
-      onSelectDrafts={sendableDrafts.length > 0 && !reviewedDrafts.length && !batchReview
-        ? () => focusWorkflow(selectDraftsRef) : undefined}
-    />
-  );
+
 
   const capacityChanged = Boolean(batchReview && Math.max(0, dailyCap.limit - dailyCap.used) < persistedBatch.items.length);
 
   return (
-    <main className="flex-1 overflow-auto bg-[var(--bg)] text-[var(--text)] p-5">
+    <main className="workflow-page flex-1 min-w-0 overflow-auto bg-[var(--bg)] text-[var(--text)] p-5">
       <div className="mx-auto max-w-4xl space-y-6">
         <div role="status" aria-live="polite" className="sr-only">{pendingAction}</div>
         <div className="flex items-center justify-between">
@@ -1230,7 +1206,7 @@ export default function AgentMode({ navigate, onReauth }) {
 
         {access === "available" && (
           <>
-            <nav className="flex flex-wrap gap-3" aria-label="Agent tools">
+            <details><summary>Other agent tools</summary><nav className="flex flex-wrap gap-3" aria-label="Agent tools">
               {[
                 ["email", "Email drafting"],
                 ["calendar", "Calendar drafting"],
@@ -1240,7 +1216,7 @@ export default function AgentMode({ navigate, onReauth }) {
                   {label}
                 </button>
               ))}
-            </nav>
+            </nav></details>
 
             {!consented ? (
               <section className="rounded-2xl border border-[var(--border)] p-5 space-y-3">
@@ -1263,6 +1239,12 @@ export default function AgentMode({ navigate, onReauth }) {
               </section>
             ) : (
               <>
+                <nav aria-label="Job workspace sections" className="workflow-nav">
+                  {steps.map((name, index) => <button key={name} type="button" aria-current={name === step ? "step" : undefined}
+                    disabled={busy || (!activeCampaign && (index === 1 || index === 2))}
+                    onClick={() => setChosenStep(name)}>{index < steps.indexOf(suggestedStep) && <span aria-label="Completed">✓ </span>}{name}</button>)}
+                </nav>
+                {step === "Set up" && <>
                 {/* 1. Connections & Résumé */}
                 <section className="grid gap-4 md:grid-cols-2">
                   <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
@@ -1305,15 +1287,11 @@ export default function AgentMode({ navigate, onReauth }) {
                     </p>
                   </GoogleConnectionPanel>
                 </section>
+                </>}
 
-                <nav aria-label="Job workspace sections" className="flex flex-wrap gap-3 text-sm">
-                  <a className="underline" href="#job-preferences">Job searches</a>
-                  <a className="underline" href="#job-campaigns">Campaigns</a>
-                  <a className="underline" href="#job-application-tracker">Application tracker</a>
-                  <a className="underline" href="#job-resume-tools">Résumé tools</a>
-                  <a className="underline" href="#job-interviews">Interview calendar</a>
-                </nav>
-                <div id="job-preferences" className="scroll-mt-4"><AgentJobPreferences onUseSearch={useSavedSearch} /></div>
+
+                {step === "Set up" && <>
+                <details><summary>Saved searches and preferences</summary><div id="job-preferences" className="scroll-mt-4"><AgentJobPreferences onUseSearch={useSavedSearch} /></div></details>
 
                 {/* 2. Campaign Creation */}
                 <section id="job-campaigns" className="scroll-mt-4 rounded-2xl border border-[var(--border)] p-4 space-y-4">
@@ -1394,6 +1372,7 @@ export default function AgentMode({ navigate, onReauth }) {
                           disabled={busy} aria-pressed={selected === item._id} onClick={() => selectCampaign(item._id)}>
                           {item.role} ({item.goal})
                         </button>
+                        <details><summary className="cursor-pointer">Campaign</summary>
                         <button type="button" className="btn-ghost" disabled={busy}
                           aria-label={`Edit campaign: ${item.role}`} onClick={() => startEditCampaign(item)}>Edit</button>
                         <button type="button" className="btn-ghost text-red-400" disabled={busy}
@@ -1406,7 +1385,7 @@ export default function AgentMode({ navigate, onReauth }) {
                           aria-label={`${item.deliveryPaused ? "Resume" : "Pause"} email delivery for ${item.role}`}
                           onClick={() => requestCampaignDeliveryChange(item)}>
                           {item.deliveryPaused ? "Resume delivery" : "Pause delivery"}
-                        </button>
+                        </button></details>
                       </div>
                     ))}
                   </div>
@@ -1455,15 +1434,19 @@ export default function AgentMode({ navigate, onReauth }) {
                     </section>
                   )}
                 </section>
+                </>}
 
+                {step === "Set up" && activeCampaign && resumeMeta?.attachmentVersion && gmailUsable && <button className="btn-primary" onClick={() => setChosenStep("Discover jobs")}>Discover jobs</button>}
+                {step === "Review drafts" && !drafts.length && <p role="status">Prepare drafts from selected job listings first.</p>}
                 {/* 3. Company Discovery & Draft Composer */}
                 {selected && activeCampaign && (
                   <section className="rounded-2xl border border-[var(--border)] p-4 space-y-5">
+                {step === "Discover jobs" && <>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-lg font-semibold">
                         Company discovery &amp; drafts · {activeCampaign.role}
                       </h3>
-                      <button className="btn-ghost" disabled={busy} onClick={handleDiscoverCompanies} aria-busy={pendingAction === "Discovering companies…"}>
+                      <button className={selectedListings.length ? "btn-ghost" : "btn-primary"} disabled={busy} onClick={handleDiscoverCompanies} aria-busy={pendingAction === "Discovering companies…"}>
                         <AgentActionText active={pendingAction === "Discovering companies…"}>{pendingAction === "Discovering companies…" ? pendingAction : "Discover companies"}</AgentActionText>
                       </button>
                     </div>
@@ -1523,7 +1506,39 @@ export default function AgentMode({ navigate, onReauth }) {
                         {discovery.searchDetails.resumeSkillsUsed > 0 && " · Compared against skills from your résumé"}
                       </p>
                     )}
-                    {renderOutreachActions()}
+                </>}
+                    {step === "Review drafts" && (
+<AgentOutreachActions
+      headingRef={outreachHeadingRef}
+      busy={busy}
+      selectionCount={selectedListings.length}
+      readyCount={reviewedDrafts.length}
+      prepareProgress={prepareProgress}
+      previewPending={pendingAction === "Preparing exact preview…"}
+      campaignPaused={campaignDeliveryPaused}
+      readiness={outreach}
+      error={outreachError}
+      batchReview={batchReview}
+      needsResumeAction={!resumeMeta?.attachmentVersion || needsPacedPdf}
+      resumeActionLabel={resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
+      onResume={() => focusWorkflow(resumeUploadButtonRef, "Set up")}
+      onPrepare={handlePrepareBatch}
+      onReview={handleBatchPreview}
+      onOpenReview={() => focusWorkflow(exactReviewRef, "Review drafts")}
+      onCheckDelivery={deliveryAvailable === false && !campaignDeliveryPaused ? handleCheckBatchStatus : undefined}
+      deliveryChecking={pendingAction === "Checking email delivery…"}
+      readyChecks={[
+        ["Gmail", gmailUsable && gmailEmail ? "Ready" : "Connect Google with Gmail permission"],
+        ["Résumé", !resumeMeta?.attachmentVersion ? "Upload the original attachment" : needsPacedPdf ? "Replace with a PDF for auto-send" : "Attachment available"],
+        ["Recipients", reviewedDrafts.length ? `${reviewedDrafts.length} selected for review` : "Select eligible drafts with verified application addresses"],
+        ["Daily allowance", `${Math.max(0, dailyCap.limit - dailyCap.used)} remaining`],
+        ["Queue", deliveryAvailable === true ? "Ready now" : deliveryAvailable === false ? "Paused or unavailable. Check delivery again." : "Not confirmed"],
+      ]}
+      onSelectDrafts={sendableDrafts.length > 0 && !reviewedDrafts.length && !batchReview
+        ? () => focusWorkflow(selectDraftsRef, "Review drafts") : undefined}
+    />
+)}
+                {step === "Discover jobs" && <>
                     <section aria-label="Email applications" className="space-y-2">
                       <h4 className="font-semibold">Email applications</h4>
                       <p className="text-xs text-[var(--muted)]">
@@ -1560,16 +1575,19 @@ export default function AgentMode({ navigate, onReauth }) {
                     </section>
                     {selectedListings.length > 0 && (
                       !resumeMeta?.attachmentVersion ? (
-                        <button type="button" className="btn-primary" disabled={busy} onClick={() => focusWorkflow(resumeUploadButtonRef)}>
+                        <button type="button" className="btn-primary" disabled={busy} onClick={() => focusWorkflow(resumeUploadButtonRef, "Set up")}>
                           {resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
                         </button>
                       ) : (
-                        <button type="button" className="btn-ghost" onClick={() => focusWorkflow(outreachHeadingRef)}>
-                          Continue to prepare {selectedListings.length} selected {selectedListings.length === 1 ? "listing" : "listings"}
-                        </button>
+                        <div className="workflow-prepare">
+                          <button type="button" className="btn-primary" disabled={busy || Boolean(outreach.prepareReasons.length)} onClick={handlePrepareBatch}>Prepare drafts ({selectedListings.length})</button>
+                          {outreach.prepareReasons.length > 0 && <p role="status">{outreach.prepareReasons.join(" ")}</p>}
+                        </div>
                       )
                     )}
+                </>}
 
+                {step === "Review drafts" && <>
                     {sendableDrafts.length > 0 && (
                       <section className="space-y-2 rounded-xl border border-[var(--border)] p-4" aria-label="Résumé outreach batch">
                         <h4 className="font-semibold" ref={selectDraftsRef} tabIndex={-1}>Select drafts for batch review</h4>
@@ -1596,10 +1614,12 @@ export default function AgentMode({ navigate, onReauth }) {
                             </span>
                           </label>
                         ))}
-                        <button type="button" className="btn-ghost" onClick={() => focusWorkflow(outreachHeadingRef)}>Back to email application steps</button>
+                        <button type="button" className="btn-ghost" onClick={() => focusWorkflow(outreachHeadingRef, "Review drafts")}>Back to email application steps</button>
                       </section>
                     )}
 
+                </>}
+                {(step === "Review drafts" || step === "Track applications") && <>
                     {persistedBatch ? (
                       <AgentBatchStatus
                         key={persistedBatch.id}
@@ -1629,7 +1649,9 @@ export default function AgentMode({ navigate, onReauth }) {
                         <button type="button" className="btn-ghost" disabled={busy} onClick={handleCheckBatchStatus}>Check saved batches</button>
                       </div>
                     )}
+                </>}
 
+                {step === "Discover jobs" && <>
                     {(discovery || websiteApplications.length > 0 || applicationsLoadError) && (
                       <section aria-label="Apply on company site" className="space-y-3">
                         <h4 ref={websiteHeadingRef} tabIndex={-1} className="font-semibold">Apply on company site</h4>
@@ -1693,7 +1715,9 @@ export default function AgentMode({ navigate, onReauth }) {
                         )}
                       </section>
                     )}
+                </>}
 
+                {step === "Review drafts" && <>
                     <details className="space-y-3">
                       <summary className="cursor-pointer font-semibold">Manual draft (optional)</summary>
                     <form className="grid gap-2" onSubmit={draftSubmit}>
@@ -1889,7 +1913,7 @@ export default function AgentMode({ navigate, onReauth }) {
                             )}
                             {draft.publishedApplication && sendableDrafts.some((item) => item._id === draft._id) && !batchReview && (
                               <button type="button" className="btn-ghost" disabled={busy}
-                                onClick={() => focusWorkflow(selectDraftsRef)}>Go to email review &amp; send</button>
+                                onClick={() => focusWorkflow(selectDraftsRef, "Review drafts")}>Go to email review &amp; send</button>
                             )}
                             {draft.status === "Approved" && !draft.publishedApplication && (
                               <>
@@ -1938,7 +1962,9 @@ export default function AgentMode({ navigate, onReauth }) {
                         </form>
                       ))}
                     </div>
+                </>}
 
+                {step === "Track applications" && <>
                     {/* Sending queue */}
                     <div className="space-y-2 pt-2 border-t border-[var(--border)]">
                       <div className="flex items-center justify-between gap-2">
@@ -1978,11 +2004,13 @@ export default function AgentMode({ navigate, onReauth }) {
                         </div>
                       ))}
                     </div>
+                </>}
                   </section>
                 )}
 
+                {step === "Track applications" && <>
                 {/* 4. Calendar Event Creation with Mandatory Review */}
-                <section id="job-interviews" className="scroll-mt-4 rounded-2xl border border-[var(--border)] p-4 space-y-3">
+                <details><summary>Interview and follow-up tools</summary><section id="job-interviews" className="scroll-mt-4 rounded-2xl border border-[var(--border)] p-4 space-y-3">
                   <h2 className="text-xl font-semibold">Schedule interview / follow-up (Google Calendar)</h2>
                   <AgentInterviewInvite disabled={busy || Boolean(calendarReview)}
                     onPrefill={(timing) => setCalendarForm((prev) => ({ ...prev, title: prev.title || "Interview", ...timing }))} />
@@ -2086,8 +2114,8 @@ export default function AgentMode({ navigate, onReauth }) {
                     activeResumeVersion={resumeMeta?.attachmentVersion ?? null} workspaceBusy={busy}
                     onActiveResumeChanged={applyActivatedResume} />
                 </div>
-                <div id="job-application-tracker" className="scroll-mt-4">
-                  <AgentApplicationTracker campaigns={campaigns} onReviewCampaign={selectCampaign} />
+                </details><div id="job-application-tracker" className="scroll-mt-4">
+                  <AgentApplicationTracker campaigns={campaigns} onReviewCampaign={(id) => { selectCampaign(id); setChosenStep("Review drafts"); }} />
                 </div>
 
                 {/* 5. Templates & Recipient Suppression */}
@@ -2162,6 +2190,7 @@ export default function AgentMode({ navigate, onReauth }) {
                     </div>
                   </div>
                 </section>
+                </>}
               </>
             )}
           </>

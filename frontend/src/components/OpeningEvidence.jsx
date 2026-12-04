@@ -1,3 +1,4 @@
+import { useState } from "react";
 const stringValue = (value) => typeof value === "string" ? value.trim() : "";
 
 function publicLink(value) {
@@ -10,6 +11,7 @@ function publicLink(value) {
 }
 
 export default function OpeningEvidence({ opening, email = false }) {
+  const [expanded, setExpanded] = useState(false);
   const contact = email ? opening.contacts?.[0] : null;
   const emailSource = publicLink(opening.contactEvidence?.sourceUrl || opening.email_source || contact?.source || contact?.sourceUrl);
   const listingSource = publicLink(opening.source_url || opening.provenanceUrl || opening.apply_url || opening.url);
@@ -32,6 +34,9 @@ export default function OpeningEvidence({ opening, email = false }) {
     : [];
   return (
     <div className="space-y-2 break-words">
+      <p>{[opening.location, compensation].filter(Boolean).join(" · ")}</p>
+      <button type="button" className="btn-ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Details</button>
+      {expanded && <>
       <p className="text-[var(--muted)]">{opening.snippet}</p>
       <dl className="space-y-1 text-xs">
         <div><dt className="inline font-semibold">Location: </dt><dd className="inline">{opening.location || "Not published"}</dd></div>
@@ -105,6 +110,7 @@ export default function OpeningEvidence({ opening, email = false }) {
           </ul>
         </details>
       )}
+      </>}
     </div>
   );
 }

@@ -309,3 +309,25 @@
 .reply-code-toolbar button { min-height: 40px; padding: 0 .35rem; }
 .reply-code-toolbar button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
 .reply-code pre { overflow-x: auto; overflow-wrap: normal; }
+
+.workflow-nav { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:.35rem; padding:.35rem; border:1px solid var(--border); border-radius:1rem; background:var(--surface); }
+.workflow-nav button { min-height:44px; border-radius:.7rem; color:var(--text); }
+.workflow-nav button[aria-current="step"] { background:var(--bg); box-shadow:inset 0 -3px var(--primary); font-weight:650; }
+.workflow-nav button:disabled { opacity:.55; }
+.workflow-prepare { position:sticky; bottom:max(.75rem,env(safe-area-inset-bottom)); z-index:2; min-height:44px; }
+
+.simha-auth { max-height:calc(100dvh - 2rem); overflow-y:auto; color:var(--text); background:color-mix(in srgb,var(--surface) 96%,transparent); }
+.simha-auth input { background:var(--bg); }
+.simha-auth :is(input,button) { min-height:44px; }
+.simha-auth button:focus-visible,.workflow-nav button:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+@media (prefers-reduced-motion:no-preference) {
+  .auth-form { animation:simha-auth-enter .16s ease-out; }
+  @keyframes simha-auth-enter { from { opacity:.3; transform:translateY(4px); } }
+}
+
+.workflow-page { padding-bottom:calc(5rem + env(safe-area-inset-bottom)); overflow-wrap:anywhere; }
+.workflow-prepare { background:var(--surface); border-radius:.8rem; padding:.5rem; }
+@media (max-width:640px) {
+  .workflow-page :is(button,summary,select) { min-height:44px; }
+  .workflow-page :is(fieldset,article,input,select) { min-width:0; max-width:100%; }
+}
