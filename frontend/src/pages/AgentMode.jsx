@@ -1149,7 +1149,7 @@ export default function AgentMode({ navigate, onReauth }) {
   const capacityChanged = Boolean(batchReview && Math.max(0, dailyCap.limit - dailyCap.used) < persistedBatch.items.length);
 
   return (
-    <main className="flex-1 overflow-auto bg-[var(--bg)] text-[var(--text)] p-5">
+    <main className="workflow-page flex-1 min-w-0 overflow-auto bg-[var(--bg)] text-[var(--text)] p-5">
       <div className="mx-auto max-w-4xl space-y-6">
         <div role="status" aria-live="polite" className="sr-only">{pendingAction}</div>
         <div className="flex items-center justify-between">
@@ -1206,7 +1206,7 @@ export default function AgentMode({ navigate, onReauth }) {
 
         {access === "available" && (
           <>
-            <nav className="flex flex-wrap gap-3" aria-label="Agent tools">
+            <details><summary>Other agent tools</summary><nav className="flex flex-wrap gap-3" aria-label="Agent tools">
               {[
                 ["email", "Email drafting"],
                 ["calendar", "Calendar drafting"],
@@ -1216,7 +1216,7 @@ export default function AgentMode({ navigate, onReauth }) {
                   {label}
                 </button>
               ))}
-            </nav>
+            </nav></details>
 
             {!consented ? (
               <section className="rounded-2xl border border-[var(--border)] p-5 space-y-3">
@@ -1436,7 +1436,7 @@ export default function AgentMode({ navigate, onReauth }) {
                 </section>
                 </>}
 
-                {step === "Set up" && activeCampaign && <button className="btn-primary" onClick={() => setChosenStep("Discover jobs")}>Discover jobs</button>}
+                {step === "Set up" && activeCampaign && resumeMeta?.attachmentVersion && gmailUsable && <button className="btn-primary" onClick={() => setChosenStep("Discover jobs")}>Discover jobs</button>}
                 {step === "Review drafts" && !drafts.length && <p role="status">Prepare drafts from selected job listings first.</p>}
                 {/* 3. Company Discovery & Draft Composer */}
                 {selected && activeCampaign && (
@@ -1446,7 +1446,7 @@ export default function AgentMode({ navigate, onReauth }) {
                       <h3 className="text-lg font-semibold">
                         Company discovery &amp; drafts · {activeCampaign.role}
                       </h3>
-                      <button className="btn-ghost" disabled={busy} onClick={handleDiscoverCompanies} aria-busy={pendingAction === "Discovering companies…"}>
+                      <button className={selectedListings.length ? "btn-ghost" : "btn-primary"} disabled={busy} onClick={handleDiscoverCompanies} aria-busy={pendingAction === "Discovering companies…"}>
                         <AgentActionText active={pendingAction === "Discovering companies…"}>{pendingAction === "Discovering companies…" ? pendingAction : "Discover companies"}</AgentActionText>
                       </button>
                     </div>
@@ -2115,7 +2115,7 @@ export default function AgentMode({ navigate, onReauth }) {
                     onActiveResumeChanged={applyActivatedResume} />
                 </div>
                 </details><div id="job-application-tracker" className="scroll-mt-4">
-                  <AgentApplicationTracker campaigns={campaigns} onReviewCampaign={selectCampaign} />
+                  <AgentApplicationTracker campaigns={campaigns} onReviewCampaign={(id) => { selectCampaign(id); setChosenStep("Review drafts"); }} />
                 </div>
 
                 {/* 5. Templates & Recipient Suppression */}

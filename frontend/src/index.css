@@ -324,3 +324,10 @@
   .auth-form { animation:simha-auth-enter .16s ease-out; }
   @keyframes simha-auth-enter { from { opacity:.3; transform:translateY(4px); } }
 }
+
+.workflow-page { padding-bottom:calc(5rem + env(safe-area-inset-bottom)); overflow-wrap:anywhere; }
+.workflow-prepare { background:var(--surface); border-radius:.8rem; padding:.5rem; }
+@media (max-width:640px) {
+  .workflow-page :is(button,summary,select) { min-height:44px; }
+  .workflow-page :is(fieldset,article,input,select) { min-width:0; max-width:100%; }
+}
