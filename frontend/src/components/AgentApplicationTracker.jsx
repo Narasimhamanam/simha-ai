@@ -167,7 +167,7 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
   }
 
   const visibleRows = (report?.applications || []).filter((row) =>
-    filter === "all" || row.manualStage === filter ||
+    filter === "all" || row.deliveryStatus === filter || row.manualStage === filter ||
     (filter === "needs_review" && row.deliveryStatus === "needs_review") ||
     (filter === "follow_up_due" && reminderDue(row, now)));
   const reminderCount = (report?.applications || []).filter((row) => reminderDue(row, now)).length;
@@ -246,6 +246,10 @@ export default function AgentApplicationTracker({ campaigns = [], onReviewCampai
             setLimit(12);
           }}>
             <option value="all">All stages</option>
+            <option value="queued">Queued</option>
+            <option value="accepted_by_gmail">Accepted by Gmail</option>
+            <option value="failed">Failed</option>
+            <option value="reported_applied_on_portal">Website applications</option>
             <option value="needs_review">Needs review</option>
             <option value="follow_up_due">Follow-up reminders due</option>
             {Object.entries(STAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

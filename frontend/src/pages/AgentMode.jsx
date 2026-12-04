@@ -1125,7 +1125,7 @@ export default function AgentMode({ navigate, onReauth }) {
   const sendableDrafts = drafts.filter((draft) => draft.publishedApplication &&
     draft.resumeVersion === resumeMeta?.attachmentVersion && ["Drafted", "Approved"].includes(draft.status));
   const steps = ["Set up", "Discover jobs", "Review drafts", "Track applications"];
-  const step = chosenStep || (persistedBatch && persistedBatch.status !== "preview" || queue.length ? steps[3] : drafts.length || batchReview ? steps[2] : activeCampaign && resumeMeta?.attachmentVersion && gmailUsable ? steps[1] : steps[0]);
+  const step = chosenStep || (persistedBatch && persistedBatch.status !== "previewed" || queue.length ? steps[3] : drafts.length || batchReview || persistedBatch?.status === "previewed" ? steps[2] : activeCampaign && resumeMeta?.attachmentVersion && gmailUsable ? steps[1] : steps[0]);
   const pacedCampaign = activeCampaign?.outreach_mode === "auto_send";
   const needsPacedPdf = pacedCampaign && resumeMeta?.format?.toLowerCase() !== "pdf";
   const isCurrentlyEligible = (draft) => isDraftEligibleForBatch(draft, activeCampaign)
@@ -1578,9 +1578,10 @@ export default function AgentMode({ navigate, onReauth }) {
                           {resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
                         </button>
                       ) : (
-                        <button type="button" className="btn-ghost" onClick={() => focusWorkflow(outreachHeadingRef)}>
-                          Continue to prepare {selectedListings.length} selected {selectedListings.length === 1 ? "listing" : "listings"}
-                        </button>
+                        <div className="workflow-prepare">
+                          <button type="button" className="btn-primary" disabled={busy || Boolean(outreach.prepareReasons.length)} onClick={handlePrepareBatch}>Prepare drafts ({selectedListings.length})</button>
+                          {outreach.prepareReasons.length > 0 && <p role="status">{outreach.prepareReasons.join(" ")}</p>}
+                        </div>
                       )
                     )}
                 </>}
@@ -1616,6 +1617,8 @@ export default function AgentMode({ navigate, onReauth }) {
                       </section>
                     )}
 
+                </>}
+                {(step === "Review drafts" || step === "Track applications") && <>
                     {persistedBatch ? (
                       <AgentBatchStatus
                         key={persistedBatch.id}
