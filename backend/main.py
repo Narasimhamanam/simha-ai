@@ -378,6 +378,29 @@ async def analyze_image(request: ImageAnalysisRequest, req: Request, user: dict 
         )
 
 
+    if os.getenv("AI_PROVIDER", "").strip().lower() == "nvidia":
+        from ai.nvidia_provider import NvidiaProvider
+        import re
+
+        image = request.image_base64
+        if not image.startswith("data:"):
+            image = "data:image/jpeg;base64," + image
+        if not re.fullmatch(r"data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+", image):
+            raise HTTPException(422, "Upload a JPEG, PNG, or WebP image.")
+        provider = NvidiaProvider(model=os.getenv("NVIDIA_VISION_MODEL") or os.getenv("NVIDIA_MODEL"))
+        content = [
+            {"type": "text", "text": request.prompt or "Read and describe this image."},
+            {"type": "image_url", "image_url": {"url": image}},
+        ]
+        try:
+            reply = await asyncio.to_thread(provider.generate, content,
+                system_prompt="Answer using the image. Transcribe visible text faithfully and identify unreadable text.")
+        except GenerationError as exc:
+            _, message, status, _ = chat_failure(exc)
+            raise HTTPException(status, message) from None
+        receipt["used"] = True
+        return {"response": reply, "model": provider.model}
+
     # ── Option 1: Google Gemini (REST API via httpx or SDK) ─────────────────
     gemini_api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if gemini_api_key:

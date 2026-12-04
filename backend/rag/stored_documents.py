@@ -90,6 +90,12 @@ async def answer(question, document):
     ranked = sorted(((score(c), c) for c in chunks), key=lambda pair: pair[0], reverse=True)
     sources = [{"filename": document["file_name"], "page": c["page"], "text": c["text"]}
                for relevance, c in ranked[:4] if relevance > (0.35 if query else 0)]
+    # Overview requests often share no terms with the document itself.
+    if not sources and re.search(r"\b(summari[sz]e|summary|overview|key points|main idea|what is (?:it|this)(?: document)? about)\b", question, re.I):
+        count = min(4, len(chunks))
+        indices = [round(i * (len(chunks) - 1) / max(1, count - 1)) for i in range(count)]
+        sources = [{"filename": document["file_name"], "page": chunks[i]["page"], "text": chunks[i]["text"]}
+                   for i in indices]
     reply = "I couldn't find a relevant passage in this document."
     if sources:
         import json
