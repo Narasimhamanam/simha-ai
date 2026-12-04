@@ -1144,37 +1144,7 @@ export default function AgentMode({ navigate, onReauth }) {
       ? "This campaign is paused. Resume it before reviewing a new batch." : persistedBatch?.deliveryReason || batchDeliveryReason,
     capacity: persistedBatch?.capacity || batchCapacity,
   });
-  const renderOutreachActions = () => (
-    <AgentOutreachActions
-      headingRef={outreachHeadingRef}
-      busy={busy}
-      selectionCount={selectedListings.length}
-      readyCount={reviewedDrafts.length}
-      prepareProgress={prepareProgress}
-      previewPending={pendingAction === "Preparing exact preview…"}
-      campaignPaused={campaignDeliveryPaused}
-      readiness={outreach}
-      error={outreachError}
-      batchReview={batchReview}
-      needsResumeAction={!resumeMeta?.attachmentVersion || needsPacedPdf}
-      resumeActionLabel={resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
-      onResume={() => focusWorkflow(resumeUploadButtonRef, "Set up")}
-      onPrepare={handlePrepareBatch}
-      onReview={handleBatchPreview}
-      onOpenReview={() => focusWorkflow(exactReviewRef, "Review drafts")}
-      onCheckDelivery={deliveryAvailable === false && !campaignDeliveryPaused ? handleCheckBatchStatus : undefined}
-      deliveryChecking={pendingAction === "Checking email delivery…"}
-      readyChecks={[
-        ["Gmail", gmailUsable && gmailEmail ? "Ready" : "Connect Google with Gmail permission"],
-        ["Résumé", !resumeMeta?.attachmentVersion ? "Upload the original attachment" : needsPacedPdf ? "Replace with a PDF for auto-send" : "Attachment available"],
-        ["Recipients", reviewedDrafts.length ? `${reviewedDrafts.length} selected for review` : "Select eligible drafts with verified application addresses"],
-        ["Daily allowance", `${Math.max(0, dailyCap.limit - dailyCap.used)} remaining`],
-        ["Queue", deliveryAvailable === true ? "Ready now" : deliveryAvailable === false ? "Paused or unavailable. Check delivery again." : "Not confirmed"],
-      ]}
-      onSelectDrafts={sendableDrafts.length > 0 && !reviewedDrafts.length && !batchReview
-        ? () => focusWorkflow(selectDraftsRef, "Review drafts") : undefined}
-    />
-  );
+
 
   const capacityChanged = Boolean(batchReview && Math.max(0, dailyCap.limit - dailyCap.used) < persistedBatch.items.length);
 
@@ -1321,7 +1291,7 @@ export default function AgentMode({ navigate, onReauth }) {
 
 
                 {step === "Set up" && <>
-                <div id="job-preferences" className="scroll-mt-4"><AgentJobPreferences onUseSearch={useSavedSearch} /></div>
+                <details><summary>Saved searches and preferences</summary><div id="job-preferences" className="scroll-mt-4"><AgentJobPreferences onUseSearch={useSavedSearch} /></div></details>
 
                 {/* 2. Campaign Creation */}
                 <section id="job-campaigns" className="scroll-mt-4 rounded-2xl border border-[var(--border)] p-4 space-y-4">
@@ -1537,7 +1507,37 @@ export default function AgentMode({ navigate, onReauth }) {
                       </p>
                     )}
                 </>}
-                    {step === "Review drafts" && renderOutreachActions()}
+                    {step === "Review drafts" && (
+<AgentOutreachActions
+      headingRef={outreachHeadingRef}
+      busy={busy}
+      selectionCount={selectedListings.length}
+      readyCount={reviewedDrafts.length}
+      prepareProgress={prepareProgress}
+      previewPending={pendingAction === "Preparing exact preview…"}
+      campaignPaused={campaignDeliveryPaused}
+      readiness={outreach}
+      error={outreachError}
+      batchReview={batchReview}
+      needsResumeAction={!resumeMeta?.attachmentVersion || needsPacedPdf}
+      resumeActionLabel={resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
+      onResume={() => focusWorkflow(resumeUploadButtonRef, "Set up")}
+      onPrepare={handlePrepareBatch}
+      onReview={handleBatchPreview}
+      onOpenReview={() => focusWorkflow(exactReviewRef, "Review drafts")}
+      onCheckDelivery={deliveryAvailable === false && !campaignDeliveryPaused ? handleCheckBatchStatus : undefined}
+      deliveryChecking={pendingAction === "Checking email delivery…"}
+      readyChecks={[
+        ["Gmail", gmailUsable && gmailEmail ? "Ready" : "Connect Google with Gmail permission"],
+        ["Résumé", !resumeMeta?.attachmentVersion ? "Upload the original attachment" : needsPacedPdf ? "Replace with a PDF for auto-send" : "Attachment available"],
+        ["Recipients", reviewedDrafts.length ? `${reviewedDrafts.length} selected for review` : "Select eligible drafts with verified application addresses"],
+        ["Daily allowance", `${Math.max(0, dailyCap.limit - dailyCap.used)} remaining`],
+        ["Queue", deliveryAvailable === true ? "Ready now" : deliveryAvailable === false ? "Paused or unavailable. Check delivery again." : "Not confirmed"],
+      ]}
+      onSelectDrafts={sendableDrafts.length > 0 && !reviewedDrafts.length && !batchReview
+        ? () => focusWorkflow(selectDraftsRef, "Review drafts") : undefined}
+    />
+)}
                 {step === "Discover jobs" && <>
                     <section aria-label="Email applications" className="space-y-2">
                       <h4 className="font-semibold">Email applications</h4>
