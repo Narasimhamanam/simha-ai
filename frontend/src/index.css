@@ -315,3 +315,12 @@
 .workflow-nav button[aria-current="step"] { background:var(--bg); box-shadow:inset 0 -3px var(--primary); font-weight:650; }
 .workflow-nav button:disabled { opacity:.55; }
 .workflow-prepare { position:sticky; bottom:max(.75rem,env(safe-area-inset-bottom)); z-index:2; min-height:44px; }
+
+.simha-auth { max-height:calc(100dvh - 2rem); overflow-y:auto; color:var(--text); background:color-mix(in srgb,var(--surface) 96%,transparent); }
+.simha-auth input { background:var(--bg); }
+.simha-auth :is(input,button) { min-height:44px; }
+.simha-auth button:focus-visible,.workflow-nav button:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+@media (prefers-reduced-motion:no-preference) {
+  .auth-form { animation:simha-auth-enter .16s ease-out; }
+  @keyframes simha-auth-enter { from { opacity:.3; transform:translateY(4px); } }
+}
