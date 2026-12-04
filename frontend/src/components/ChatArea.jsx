@@ -167,6 +167,7 @@ export default function ChatArea({
 
   const handleFilePicked = (file) => {
     if (!file) return;
+    setActiveDoc(null);
     setSelectedFile(file);
     uploadFile(file).catch(() => {});
   };
@@ -289,8 +290,8 @@ export default function ChatArea({
           headers: authHeaders,
           signal: controller.signal,
           body: JSON.stringify({
-            query: text,
-            message: text,
+            query: text || "Summarize this document.",
+            message: text || "Summarize this document.",
             chat_id: persistedChatId(activeChatId),
             user_id: user?.email || "guest",
             agent: selectedAgent,
