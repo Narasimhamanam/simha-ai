@@ -1,3 +1,4 @@
+import { resumeWorkflow, steps } from "../services/workflowSteps";
 import { useCallback, useEffect, useRef, useState } from "react";
 import API from "../services/api";
 import CityMultiSelect from "../components/CityMultiSelect";
@@ -331,7 +332,7 @@ export default function AgentMode({ navigate, onReauth }) {
       setSelectedDrafts([]);
       if (selectedListings.length) {
         setOutreachError("");
-        focusWorkflow(outreachHeadingRef);
+        focusWorkflow(outreachHeadingRef, "Review drafts");
       }
     }, "Résumé uploaded and text extracted.", "Uploading résumé…");
   }
@@ -378,7 +379,7 @@ export default function AgentMode({ navigate, onReauth }) {
       workMode: filters.workModes?.length === 1 ? filters.workModes[0] : "",
       maxWeeks: "",
     }));
-    focusWorkflow(campaignFormRef);
+    focusWorkflow(campaignFormRef, "Set up");
   }
 
   function startEditCampaign(campaign) {
@@ -388,7 +389,7 @@ export default function AgentMode({ navigate, onReauth }) {
     setCampaignCities(campaign.locations || []);
     setCampaignLocationError("");
     setError("");
-    focusWorkflow(campaignModeRef);
+    focusWorkflow(campaignModeRef, "Set up");
   }
 
   function requestCampaignDeliveryChange(campaign) {
@@ -598,7 +599,7 @@ export default function AgentMode({ navigate, onReauth }) {
       if (errors.length) setOutreachError(errors.join(" · "));
       else if (!readyCount) setOutreachError("None of the prepared drafts are eligible for this batch. Check the published skills match, current résumé, and published recipient on each draft.");
       else if (readyCount < ready.length) setOutreachError(`${readyCount} ready for review. Other drafts had the same recipient or did not meet auto-send requirements.`);
-      focusWorkflow(outreachHeadingRef);
+      focusWorkflow(outreachHeadingRef, "Review drafts");
     }, "", "Preparing drafts…");
   }
 
@@ -691,9 +692,8 @@ export default function AgentMode({ navigate, onReauth }) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [selected, pollingBatchId, busy, applySavedBatch, refreshAfterBatch]);
 
-  function focusWorkflow(ref) {
-    if ([resumeUploadButtonRef, campaignFormRef, campaignModeRef].includes(ref)) setChosenStep("Set up");
-    if ([outreachHeadingRef, selectDraftsRef, exactReviewRef].includes(ref)) setChosenStep("Review drafts");
+  function focusWorkflow(ref, destination) {
+    if (destination) setChosenStep(destination);
     requestAnimationFrame(() => {
       ref.current?.focus({ preventScroll: true });
       ref.current?.scrollIntoView({ block: "center" });
@@ -712,11 +712,11 @@ export default function AgentMode({ navigate, onReauth }) {
         }, { skipRetry: true });
         writeTabValue(campaignPreviewKey(selected), data.id);
         applySavedBatch(data);
-        focusWorkflow(exactReviewRef);
+        focusWorkflow(exactReviewRef, "Review drafts");
       } catch (err) {
         const detail = err?.response?.data?.detail;
         setOutreachError(typeof detail === "string" ? detail : "Could not prepare the exact preview. Your drafts were not sent.");
-        focusWorkflow(outreachHeadingRef);
+        focusWorkflow(outreachHeadingRef, "Review drafts");
       }
     }, "", "Preparing exact preview…");
   }
@@ -1124,8 +1124,9 @@ export default function AgentMode({ navigate, onReauth }) {
   const { email: emailListings, website: websiteListings } = splitDiscoveryResults(discovery?.companies);
   const sendableDrafts = drafts.filter((draft) => draft.publishedApplication &&
     draft.resumeVersion === resumeMeta?.attachmentVersion && ["Drafted", "Approved"].includes(draft.status));
-  const steps = ["Set up", "Discover jobs", "Review drafts", "Track applications"];
-  const step = chosenStep || (persistedBatch && persistedBatch.status !== "previewed" || queue.length ? steps[3] : drafts.length || batchReview || persistedBatch?.status === "previewed" ? steps[2] : activeCampaign && resumeMeta?.attachmentVersion && gmailUsable ? steps[1] : steps[0]);
+  const suggestedStep = resumeWorkflow({ selected: activeCampaign, resumeReady: resumeMeta?.attachmentVersion,
+    connected: gmailUsable, queue, drafts, batch: persistedBatch });
+  const step = chosenStep || suggestedStep;
   const pacedCampaign = activeCampaign?.outreach_mode === "auto_send";
   const needsPacedPdf = pacedCampaign && resumeMeta?.format?.toLowerCase() !== "pdf";
   const isCurrentlyEligible = (draft) => isDraftEligibleForBatch(draft, activeCampaign)
@@ -1157,10 +1158,10 @@ export default function AgentMode({ navigate, onReauth }) {
       batchReview={batchReview}
       needsResumeAction={!resumeMeta?.attachmentVersion || needsPacedPdf}
       resumeActionLabel={resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
-      onResume={() => focusWorkflow(resumeUploadButtonRef)}
+      onResume={() => focusWorkflow(resumeUploadButtonRef, "Set up")}
       onPrepare={handlePrepareBatch}
       onReview={handleBatchPreview}
-      onOpenReview={() => focusWorkflow(exactReviewRef)}
+      onOpenReview={() => focusWorkflow(exactReviewRef, "Review drafts")}
       onCheckDelivery={deliveryAvailable === false && !campaignDeliveryPaused ? handleCheckBatchStatus : undefined}
       deliveryChecking={pendingAction === "Checking email delivery…"}
       readyChecks={[
@@ -1171,7 +1172,7 @@ export default function AgentMode({ navigate, onReauth }) {
         ["Queue", deliveryAvailable === true ? "Ready now" : deliveryAvailable === false ? "Paused or unavailable. Check delivery again." : "Not confirmed"],
       ]}
       onSelectDrafts={sendableDrafts.length > 0 && !reviewedDrafts.length && !batchReview
-        ? () => focusWorkflow(selectDraftsRef) : undefined}
+        ? () => focusWorkflow(selectDraftsRef, "Review drafts") : undefined}
     />
   );
 
@@ -1271,7 +1272,7 @@ export default function AgentMode({ navigate, onReauth }) {
                 <nav aria-label="Job workspace sections" className="workflow-nav">
                   {steps.map((name, index) => <button key={name} type="button" aria-current={name === step ? "step" : undefined}
                     disabled={busy || (!activeCampaign && (index === 1 || index === 2))}
-                    onClick={() => setChosenStep(name)}>{name}</button>)}
+                    onClick={() => setChosenStep(name)}>{index < steps.indexOf(suggestedStep) && <span aria-label="Completed">✓ </span>}{name}</button>)}
                 </nav>
                 {step === "Set up" && <>
                 {/* 1. Connections & Résumé */}
@@ -1574,7 +1575,7 @@ export default function AgentMode({ navigate, onReauth }) {
                     </section>
                     {selectedListings.length > 0 && (
                       !resumeMeta?.attachmentVersion ? (
-                        <button type="button" className="btn-primary" disabled={busy} onClick={() => focusWorkflow(resumeUploadButtonRef)}>
+                        <button type="button" className="btn-primary" disabled={busy} onClick={() => focusWorkflow(resumeUploadButtonRef, "Set up")}>
                           {resumeMeta ? "Replace résumé to continue" : "Upload résumé to continue"}
                         </button>
                       ) : (
@@ -1613,7 +1614,7 @@ export default function AgentMode({ navigate, onReauth }) {
                             </span>
                           </label>
                         ))}
-                        <button type="button" className="btn-ghost" onClick={() => focusWorkflow(outreachHeadingRef)}>Back to email application steps</button>
+                        <button type="button" className="btn-ghost" onClick={() => focusWorkflow(outreachHeadingRef, "Review drafts")}>Back to email application steps</button>
                       </section>
                     )}
 
@@ -1912,7 +1913,7 @@ export default function AgentMode({ navigate, onReauth }) {
                             )}
                             {draft.publishedApplication && sendableDrafts.some((item) => item._id === draft._id) && !batchReview && (
                               <button type="button" className="btn-ghost" disabled={busy}
-                                onClick={() => focusWorkflow(selectDraftsRef)}>Go to email review &amp; send</button>
+                                onClick={() => focusWorkflow(selectDraftsRef, "Review drafts")}>Go to email review &amp; send</button>
                             )}
                             {draft.status === "Approved" && !draft.publishedApplication && (
                               <>
